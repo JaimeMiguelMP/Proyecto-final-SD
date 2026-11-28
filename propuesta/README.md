@@ -18,21 +18,19 @@ propuesta/
     GUIA_DEBIAN.md
 ```
 
-La propuesta está publicada en `codex/propuesta-inventario`, con el
-[PR #2](https://github.com/JaimeMiguelMP/Proyecto-final-SD/pull/2) para incorporarla
-a `main`. Mientras ese PR esté pendiente, los compañeros pueden clonar esa rama
-y arrancar directamente desde
+La propuesta se comparte en la rama `propuesta-inventario`. Los compañeros pueden
+clonar esa rama y arrancar directamente desde
 `Proyecto-final-SD/propuesta/enviar/`, después de instalar
 `python3-cryptography` como explica la guía de Debian:
 
 ```bash
-git clone --branch codex/propuesta-inventario https://github.com/JaimeMiguelMP/Proyecto-final-SD.git
+git clone --branch propuesta-inventario https://github.com/JaimeMiguelMP/Proyecto-final-SD.git
 cd Proyecto-final-SD/propuesta/enviar
 python3 arrancar.py
 ```
 
-Cuando la propuesta esté integrada en `main`, se puede omitir
-`--branch codex/propuesta-inventario` al clonar.
+Si posteriormente se integra en `main`, se puede omitir
+`--branch propuesta-inventario` al clonar.
 
 Para copiar la entrega desde tu PC a las VMs actuales, detén antes los programas
 con `salir` y usa PowerShell:

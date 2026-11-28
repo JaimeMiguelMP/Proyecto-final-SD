@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+preparacion/
+paquetes/
+respaldo_local/
+*.key
+datos/

@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import sys
 import threading
@@ -7,8 +8,9 @@ import uuid
 from datetime import datetime
 
 PORT = 5000
-CONFIG_FILE = "/home/jaime-mp/proyecto/directory.json"
-CONSENSO_LOG = "/home/jaime-mp/proyecto/consenso.log"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(BASE_DIR, "directory.json")
+CONSENSO_LOG = os.path.join(BASE_DIR, "consenso.log")
 HEARTBEAT_INTERVALO = 3.0
 FALLOS_PARA_CAIDA = 2
 
@@ -34,9 +36,10 @@ class NodoCluster:
         self.log_file = log_file
         self.io_lock = threading.Lock()
         self.estado_lock = threading.Lock()
+        self.consenso_lock = threading.Lock()
         self.detener = threading.Event()
 
-        # Hooks que conectarán los módulos db_manager.py y logica_inventario.py
+        # Hooks que conectan db_manager.py y logica_inventario.py
         self.callbacks = callbacks or {}
 
         with open(config_file, "r", encoding="utf-8") as f:
@@ -104,14 +107,23 @@ class NodoCluster:
         threading.Thread(target=self._hilo_servidor, daemon=True).start()
         time.sleep(0.5)
 
-        # Descubrir si ya existe un maestro activo para sincronizar BD antes de operar
         maestro_detectado = self._descubrir_maestro_existente()
+        yo_estaba_caido = False
+
         if maestro_detectado is not None:
             self.maestro_id = maestro_detectado
             self._sincronizar_con_maestro(maestro_detectado)
+            caidos_bd = self._consultar_caidos_bd()
+            yo_estaba_caido = self.mi_id in caidos_bd
+            self.nodos_caidos.update(caidos_bd - {self.mi_id})
+
             # En Bully estricto, si mi ID es mayor al maestro actual, reclamo liderazgo
             if self.mi_id > maestro_detectado:
                 self.iniciar_eleccion_bully()
+                if self.soy_maestro and yo_estaba_caido:
+                    cb_rec = self.callbacks.get("on_nodo_recuperado")
+                    if cb_rec:
+                        cb_rec(self.mi_id)
         else:
             self.iniciar_eleccion_bully()
 
@@ -119,6 +131,10 @@ class NodoCluster:
 
     def detener_nodo(self):
         self.detener.set()
+
+    def _consultar_caidos_bd(self):
+        fn = self.callbacks.get("obtener_nodos_caidos")
+        return set(fn()) if fn else set()
 
     def _hilo_servidor(self):
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -166,7 +182,6 @@ class NodoCluster:
             return {"tipo": "MAESTRO_ACTUAL", "origen_id": self.mi_id, "maestro_id": self.maestro_id}
 
         if tipo == "ELECCION":
-            # Si recibo ELECCION de un nodo con ID menor, respondo OK e inicio mi propia elección
             if origen is not None and origen < self.mi_id:
                 if not self.soy_maestro:
                     threading.Thread(target=self.iniciar_eleccion_bully, daemon=True).start()
@@ -207,7 +222,11 @@ class NodoCluster:
             payload = datos.get("payload")
             aplicar_fn = self.callbacks.get("aplicar_operacion")
             if aplicar_fn:
-                aplicar_fn(operacion, payload)
+                try:
+                    aplicar_fn(operacion, payload)
+                except Exception as exc:
+                    self.log_consenso(f"COMMIT_ERROR tx={tx_id} op={operacion} error={exc}")
+                    return {"tipo": "COMMIT_ERROR", "tx_id": tx_id, "detalle": str(exc), "origen_id": self.mi_id}
             self.log_consenso(f"COMMIT_APLICADO tx={tx_id} op={operacion}")
             return {"tipo": "COMMIT_ACK", "tx_id": tx_id, "origen_id": self.mi_id}
 
@@ -258,11 +277,11 @@ class NodoCluster:
             with self.estado_lock:
                 self.maestro_id = self.mi_id
                 self.en_eleccion = False
+                self.nodos_caidos.update(self._consultar_caidos_bd() - {self.mi_id})
             self.log_consenso(f"ELEGIDO_MAESTRO Nodo {self.mi_id}")
             self.imprimir(f"\n[*] Asumiendo rol de MAESTRO (Nodo {self.mi_id})")
             self._anunciar_coordinador()
         else:
-            # Esperar anuncio del nuevo coordinador; si no llega, reintentar
             time.sleep(3.0)
             with self.estado_lock:
                 still_waiting = self.en_eleccion
@@ -305,7 +324,6 @@ class NodoCluster:
                 self.log_consenso(f"FALLA_DETECTADA Maestro Nodo {caido}")
                 self.imprimir(f"\n[!] Maestro Nodo {caido} no responde. Iniciando elección Bully...")
                 self.iniciar_eleccion_bully()
-                # Si yo resulté elegido maestro, disparo la redistribución del maestro caído
                 if self.soy_maestro:
                     cb_caida = self.callbacks.get("on_nodo_caido")
                     if cb_caida:
@@ -349,69 +367,86 @@ class NodoCluster:
         resp = self.enviar_paquete(
             self.maestro_id,
             {"tipo": "SOLICITUD_OPERACION", "datos": {"operacion": operacion, "payload": payload}},
-            timeout=8.0,
+            timeout=10.0,
         )
         if not resp:
             return False, "Sin respuesta del maestro.", None
         return resp.get("exito", False), resp.get("detalle", ""), resp.get("resultado")
 
     def coordinar_consenso(self, operacion, payload):
-        tx_id = f"tx-{uuid.uuid4().hex[:8]}"
-        self.log_consenso(f"PROPUESTA_INICIADA tx={tx_id} op={operacion}")
+        with self.consenso_lock:
+            tx_id = f"tx-{uuid.uuid4().hex[:8]}"
+            payload_resuelto = dict(payload)
+            payload_resuelto.setdefault("fecha", obtener_timestamp())
 
-        # 1. Validación local del maestro (ej. bloqueo optimista / espacio disponible)
-        validar_fn = self.callbacks.get("validar_operacion")
-        if validar_fn:
-            ok_local, motivo = validar_fn(operacion, payload)
-            if not ok_local:
-                self.log_consenso(f"ABORT_LOCAL tx={tx_id} op={operacion} motivo={motivo}")
-                return False, motivo, None
+            self.log_consenso(f"PROPUESTA_INICIADA tx={tx_id} op={operacion}")
 
-        # 2. Recolectar votos del clúster (el maestro ya cuenta como 1 voto a favor)
-        votos_ok = 1
-        participantes = []
-        for nid in self.directorio:
-            if nid == self.mi_id or nid in self.nodos_caidos:
-                continue
-            resp = self.enviar_paquete(
-                nid,
-                {
-                    "tipo": "PROPUESTA_CONSENSO",
-                    "datos": {"tx_id": tx_id, "operacion": operacion, "payload": payload},
-                },
-                timeout=3.0,
-            )
-            if resp and resp.get("tipo") == "VOTO_OK":
-                votos_ok += 1
-                participantes.append(nid)
+            # 1. Validación local del maestro (bloqueo optimista / capacidad / integridad)
+            validar_fn = self.callbacks.get("validar_operacion")
+            if validar_fn:
+                ok_local, motivo = validar_fn(operacion, payload_resuelto)
+                if not ok_local:
+                    self.log_consenso(f"ABORT_LOCAL tx={tx_id} op={operacion} motivo={motivo}")
+                    return False, motivo, None
 
-        self.log_consenso(f"CONTEO_VOTOS tx={tx_id} votos={votos_ok}/{len(self.directorio)} quorum={self.quorum}")
+            # 2. Recolectar votos del clúster (el maestro cuenta como 1 voto a favor)
+            votos_ok = 1
+            participantes = []
+            motivos_rechazo = []
+            for nid in self.directorio:
+                if nid == self.mi_id or nid in self.nodos_caidos:
+                    continue
+                resp = self.enviar_paquete(
+                    nid,
+                    {
+                        "tipo": "PROPUESTA_CONSENSO",
+                        "datos": {"tx_id": tx_id, "operacion": operacion, "payload": payload_resuelto},
+                    },
+                    timeout=3.0,
+                )
+                if resp and resp.get("tipo") == "VOTO_OK":
+                    votos_ok += 1
+                    participantes.append(nid)
+                elif resp and resp.get("tipo") == "VOTO_RECHAZO":
+                    motivos_rechazo.append(resp.get("motivo", "Rechazado"))
 
-        # 3. Decisión por mayoría
-        if votos_ok < self.quorum:
-            self.log_consenso(f"ABORT_SIN_QUORUM tx={tx_id} op={operacion}")
-            return False, f"Consenso fallido: solo {votos_ok} votos (se requieren {self.quorum}).", None
-
-        # 4. Aplicar COMMIT local y replicar a nodos activos
-        aplicar_fn = self.callbacks.get("aplicar_operacion")
-        resultado = aplicar_fn(operacion, payload) if aplicar_fn else None
-
-        for nid in participantes:
-            self.enviar_paquete(
-                nid,
-                {
-                    "tipo": "COMMIT",
-                    "datos": {"tx_id": tx_id, "operacion": operacion, "payload": payload},
-                },
-                timeout=3.0,
+            self.log_consenso(
+                f"CONTEO_VOTOS tx={tx_id} votos={votos_ok}/{len(self.directorio)} quorum={self.quorum}"
             )
 
-        self.log_consenso(f"COMMIT_EXITOSO tx={tx_id} op={operacion}")
-        return True, "Operación confirmada por consenso.", resultado
+            # 3. Decisión por mayoría
+            if votos_ok < self.quorum:
+                self.log_consenso(f"ABORT_SIN_QUORUM tx={tx_id} op={operacion}")
+                extra = f" Motivo: {motivos_rechazo[0]}" if motivos_rechazo else ""
+                return (
+                    False,
+                    f"Consenso fallido: solo {votos_ok} votos (se requieren {self.quorum}).{extra}",
+                    None,
+                )
+
+            # 4. Aplicar COMMIT local y replicar a nodos activos
+            aplicar_fn = self.callbacks.get("aplicar_operacion")
+            try:
+                resultado = aplicar_fn(operacion, payload_resuelto) if aplicar_fn else None
+            except Exception as exc:
+                self.log_consenso(f"ABORT_ERROR_COMMIT tx={tx_id} op={operacion} error={exc}")
+                return False, f"Error al aplicar operación: {exc}", None
+
+            for nid in participantes:
+                self.enviar_paquete(
+                    nid,
+                    {
+                        "tipo": "COMMIT",
+                        "datos": {"tx_id": tx_id, "operacion": operacion, "payload": payload_resuelto},
+                    },
+                    timeout=3.0,
+                )
+
+            self.log_consenso(f"COMMIT_EXITOSO tx={tx_id} op={operacion}")
+            return True, "Operación confirmada por consenso.", resultado
 
 
 if __name__ == "__main__":
-    # Prueba rápida independiente de elección Bully, heartbeats y consenso
     nodo = NodoCluster()
     nodo.iniciar()
     try:

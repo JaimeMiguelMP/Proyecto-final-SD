@@ -1,0 +1,184 @@
+import sqlite3
+import threading
+
+from clientes import actualizar_cliente, consultar_clientes, guardar_cliente
+from cluster import obtener_timestamp
+from inventario import agregar_articulo, consultar_inventario
+from redistribucion import recuperar_sucursal, redistribuir_caida
+from ventas import comprar_unidad
+
+OPERACIONES = {
+    "AGREGAR_ARTICULO": agregar_articulo,
+    "CREAR_CLIENTE": guardar_cliente,
+    "ACTUALIZAR_CLIENTE": actualizar_cliente,
+    "COMPRAR_UNIDAD": comprar_unidad,
+    "REDISTRIBUIR_CAIDA": redistribuir_caida,
+    "DEVOLVER_ARTICULOS": recuperar_sucursal,
+    "PRUEBA_PING": lambda db, datos, fecha: {"ok": True},
+}
+
+
+class LogicaInventario:
+    def __init__(self, base):
+        self.base = base
+        self.nodo = None
+
+    def conectar_nodo(self, nodo):
+        self.nodo = nodo
+
+    def callbacks(self):
+        return {
+            "validar_operacion": self.validar_operacion,
+            "aplicar_operacion": self.aplicar_operacion,
+            "exportar_bd": self.base.exportar_bd,
+            "importar_bd": self.base.importar_bd,
+            "obtener_nodos_caidos": self.obtener_nodos_caidos,
+            "on_nodo_caido": self.on_nodo_caido,
+            "on_nodo_recuperado": self.on_nodo_recuperado,
+        }
+
+    # ------------------------------------------------------------------
+    # Callbacks de consenso y sincronización
+    # ------------------------------------------------------------------
+    def validar_operacion(self, operacion, payload):
+        if operacion == "PRUEBA_PING":
+            return True, "OK"
+        funcion = OPERACIONES.get(operacion)
+        if funcion is None:
+            return False, f"Operación desconocida: {operacion}"
+
+        fecha = payload.get("fecha") or obtener_timestamp()
+        with self.base.conexion() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                funcion(db, payload, fecha)
+                return True, "OK"
+            except sqlite3.IntegrityError as exc:
+                return False, f"Error de integridad en BD (dato duplicado o referencia inválida): {exc}"
+            except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                return False, str(exc)
+            finally:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+
+    def aplicar_operacion(self, operacion, payload):
+        if operacion == "PRUEBA_PING":
+            return {"ok": True}
+        funcion = OPERACIONES.get(operacion)
+        if funcion is None:
+            raise ValueError(f"Operación desconocida: {operacion}")
+
+        fecha = payload.get("fecha") or obtener_timestamp()
+        with self.base.transaccion() as db:
+            return funcion(db, payload, fecha)
+
+    def obtener_nodos_caidos(self):
+        with self.base.conexion() as db:
+            filas = db.execute("SELECT id_sucursal FROM sucursal WHERE estado = 'CAIDA'").fetchall()
+            return {fila["id_sucursal"] for fila in filas}
+
+    # ------------------------------------------------------------------
+    # Eventos de tolerancia a fallas (corren en hilo aparte para no bloquear heartbeats)
+    # ------------------------------------------------------------------
+    def on_nodo_caido(self, nid):
+        def _tarea():
+            if not self.nodo or not self.nodo.soy_maestro:
+                return
+            ok, detalle, res = self.nodo.solicitar_operacion("REDISTRIBUIR_CAIDA", {"id_sucursal": nid})
+            if ok and res is not None:
+                self.nodo.imprimir(
+                    f"[*] Redistribución por caída de Nodo {nid}: "
+                    f"{len(res['movidas'])} unidad(es) reubicada(s), {res['pendientes']} pendiente(s)."
+                )
+            else:
+                self.nodo.imprimir(f"[!] No se pudo redistribuir Nodo {nid}: {detalle}")
+
+        threading.Thread(target=_tarea, daemon=True).start()
+
+    def on_nodo_recuperado(self, nid):
+        def _tarea():
+            if not self.nodo or not self.nodo.soy_maestro:
+                return
+            ok, detalle, res = self.nodo.solicitar_operacion("DEVOLVER_ARTICULOS", {"id_sucursal": nid})
+            if ok and res is not None:
+                self.nodo.imprimir(
+                    f"[*] Retorno hacia Nodo {nid}: "
+                    f"{len(res['devueltas'])} unidad(es) devuelta(s) a su sucursal origen."
+                )
+            else:
+                self.nodo.imprimir(f"[!] No se pudo procesar retorno de Nodo {nid}: {detalle}")
+
+        threading.Thread(target=_tarea, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # Consultas de lectura local para el menú CLI
+    # ------------------------------------------------------------------
+    def listar_sucursales(self):
+        with self.base.conexion() as db:
+            filas = db.execute("""
+                SELECT
+                    s.id_sucursal,
+                    s.alias,
+                    s.ip,
+                    s.capacidad_max,
+                    s.estado,
+                    COUNT(u.id_unidad) AS ocupados,
+                    (s.capacidad_max - COUNT(u.id_unidad)) AS libres
+                FROM sucursal AS s
+                LEFT JOIN unidad AS u
+                    ON u.id_sucursal_actual = s.id_sucursal AND u.estado = 'DISPONIBLE'
+                GROUP BY s.id_sucursal
+                ORDER BY s.id_sucursal
+            """).fetchall()
+            return [dict(f) for f in filas]
+
+    def listar_inventario(self, id_sucursal=None):
+        filtro = "AND u.id_sucursal_actual = ?" if id_sucursal is not None else ""
+        params = (id_sucursal,) if id_sucursal is not None else ()
+        with self.base.conexion() as db:
+            filas = db.execute(f"""
+                SELECT
+                    u.id_unidad,
+                    a.id_articulo,
+                    a.nombre,
+                    a.categoria,
+                    a.precio,
+                    u.serie,
+                    u.id_sucursal_origen,
+                    u.id_sucursal_actual,
+                    s.estado AS estado_sucursal,
+                    u.version
+                FROM unidad AS u
+                JOIN articulo AS a ON a.id_articulo = u.id_articulo
+                JOIN sucursal AS s ON s.id_sucursal = u.id_sucursal_actual
+                WHERE u.estado = 'DISPONIBLE' {filtro}
+                ORDER BY u.id_unidad
+            """, params).fetchall()
+            return [dict(f) for f in filas]
+
+    def listar_clientes(self):
+        with self.base.conexion() as db:
+            return consultar_clientes(db)
+
+    def listar_ventas(self):
+        with self.base.conexion() as db:
+            filas = db.execute("""
+                SELECT
+                    v.id_venta,
+                    v.codigo_guia,
+                    v.fecha_venta,
+                    c.id_cliente,
+                    c.nombre AS cliente_nombre,
+                    c.direccion,
+                    u.id_unidad,
+                    u.serie,
+                    u.id_sucursal_actual,
+                    a.nombre AS articulo_nombre,
+                    a.precio
+                FROM venta AS v
+                JOIN cliente AS c ON c.id_cliente = v.id_cliente
+                JOIN unidad AS u ON u.id_unidad = v.id_unidad
+                JOIN articulo AS a ON a.id_articulo = u.id_articulo
+                ORDER BY v.id_venta
+            """).fetchall()
+            return [dict(f) for f in filas]

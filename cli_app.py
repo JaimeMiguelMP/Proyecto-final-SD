@@ -1,0 +1,385 @@
+import json
+import os
+import re
+import sys
+
+from cluster import BASE_DIR, CONFIG_FILE, CONSENSO_LOG, NodoCluster
+from db_manager import BaseLocal
+from init_db import DEFAULT_DB
+from logica_inventario import LogicaInventario
+
+
+class Cancelado(Exception):
+    pass
+
+
+# ----------------------------------------------------------------------
+# Validadores de entrada
+# ----------------------------------------------------------------------
+def leer_texto(etiqueta, actual=None):
+    pista = f" [{actual}]" if actual is not None else ""
+    while True:
+        valor = input(f"{etiqueta}{pista}: ").strip()
+        if valor.lower() in ("cancelar", "volver"):
+            raise Cancelado()
+        if not valor and actual is not None:
+            return str(actual)
+        if valor:
+            return valor
+        print("  -> El campo no puede quedar vacío.")
+
+
+def leer_correo(actual=None):
+    patron = re.compile(r"^[^\s@]+@[^\s@.]+\.[^\s@.]+(?:\.[^\s@.]+)*$")
+    while True:
+        valor = leer_texto("Correo electrónico", actual).lower()
+        if patron.match(valor):
+            return valor
+        print("  -> Usa un formato válido, ej. ana@correo.com.")
+
+
+def leer_precio():
+    while True:
+        raw = leer_texto("Precio unitario (ej. 125.50)").replace(",", ".")
+        try:
+            valor = round(float(raw), 2)
+            if valor > 0:
+                return valor
+        except ValueError:
+            pass
+        print("  -> Ingresa un número positivo.")
+
+
+def leer_series():
+    while True:
+        raw = leer_texto("Series separadas por coma (ej. S1,S2,S3,S4)")
+        lista = [s.strip() for s in raw.split(",") if s.strip()]
+        if not lista:
+            print("  -> Debes ingresar al menos una serie.")
+            continue
+        if len(lista) != len(set(lista)):
+            print("  -> Hay series repetidas en la lista.")
+            continue
+        if any(" " in s or "-" in s for s in lista):
+            print("  -> Evita espacios y guiones en la serie para mantener limpia la guía.")
+            continue
+        return lista
+
+
+def leer_entero(etiqueta):
+    while True:
+        raw = input(f"{etiqueta} (Enter para cancelar): ").strip()
+        if not raw or raw.lower() in ("cancelar", "volver"):
+            raise Cancelado()
+        if raw.isdigit() and int(raw) > 0:
+            return int(raw)
+        print("  -> Ingresa un ID numérico válido.")
+
+
+def confirmar(mensaje):
+    resp = input(f"{mensaje} [s/N]: ").strip().lower()
+    return resp in ("s", "si", "sí")
+
+
+def imprimir_tabla(filas, columnas):
+    if not filas:
+        print("\n  (Sin registros)")
+        return
+    anchos = []
+    for clave, titulo, ancho_min in columnas:
+        max_dato = max((len(str(f.get(clave, ""))) for f in filas), default=0)
+        anchos.append(max(ancho_min, len(titulo), max_dato))
+
+    encabezado = " | ".join(titulo.ljust(a) for (_, titulo, _), a in zip(columnas, anchos))
+    separador = "-+-".join("-" * a for a in anchos)
+    print(f"\n{encabezado}")
+    print(separador)
+    for fila in filas:
+        linea = " | ".join(str(fila.get(clave, "")).ljust(a) for (clave, _, _), a in zip(columnas, anchos))
+        print(linea)
+
+
+# ----------------------------------------------------------------------
+# Aplicación de consola
+# ----------------------------------------------------------------------
+class AplicacionCLI:
+    def __init__(self, nodo, logica):
+        self.nodo = nodo
+        self.logica = logica
+
+    def encabezado(self):
+        caidos = sorted(self.nodo.nodos_caidos)
+        caidos_txt = ", ".join(f"N{n}" for n in caidos) if caidos else "Ninguno"
+        rol = "MAESTRO" if self.nodo.soy_maestro else "SUCURSAL"
+        print("\n" + "=" * 72)
+        print(
+            f" SISTEMA DE INVENTARIO DISTRIBUIDO | Nodo {self.nodo.mi_id} ({self.nodo.mi_alias}) [{rol}]"
+        )
+        print(
+            f" Maestro actual: Nodo {self.nodo.maestro_id} | Quórum: {self.nodo.quorum}/{len(self.nodo.directorio)} | Caídos: {caidos_txt}"
+        )
+        print("=" * 72)
+
+    def mostrar_sucursales(self):
+        filas = self.logica.listar_sucursales()
+        imprimir_tabla(
+            filas,
+            [
+                ("id_sucursal", "ID", 3),
+                ("alias", "Sucursal", 8),
+                ("ip", "IP", 13),
+                ("capacidad_max", "Cap.", 4),
+                ("ocupados", "Ocup.", 5),
+                ("libres", "Libres", 6),
+                ("estado", "Estado", 6),
+            ],
+        )
+
+    def mostrar_inventario(self, solo_sucursal=None):
+        filas = self.logica.listar_inventario(solo_sucursal)
+        for f in filas:
+            f["precio_fmt"] = f"${f['precio']:,.2f}"
+        imprimir_tabla(
+            filas,
+            [
+                ("id_unidad", "ID Unid", 7),
+                ("nombre", "Artículo", 16),
+                ("categoria", "Categoría", 11),
+                ("serie", "Serie", 8),
+                ("precio_fmt", "Precio", 10),
+                ("id_sucursal_origen", "Orig", 4),
+                ("id_sucursal_actual", "Act", 4),
+                ("estado_sucursal", "Est.Suc", 7),
+                ("version", "Ver", 3),
+            ],
+        )
+        return filas
+
+    def mostrar_clientes(self):
+        filas = self.logica.listar_clientes()
+        imprimir_tabla(
+            filas,
+            [
+                ("id_cliente", "ID", 3),
+                ("nombre", "Nombre", 18),
+                ("correo", "Correo", 20),
+                ("telefono", "Teléfono", 10),
+                ("direccion", "Dirección", 18),
+                ("version", "Ver", 3),
+            ],
+        )
+        return filas
+
+    def mostrar_ventas(self):
+        filas = self.logica.listar_ventas()
+        for f in filas:
+            f["precio_fmt"] = f"${f['precio']:,.2f}"
+        imprimir_tabla(
+            filas,
+            [
+                ("id_venta", "Venta", 5),
+                ("codigo_guia", "Guía de envío", 18),
+                ("articulo_nombre", "Artículo", 15),
+                ("precio_fmt", "Precio", 10),
+                ("cliente_nombre", "Cliente", 15),
+                ("fecha_venta", "Fecha", 19),
+            ],
+        )
+
+    # ------------------------------------------------------------------
+    # Operaciones con consenso
+    # ------------------------------------------------------------------
+    def op_agregar_articulo(self):
+        print("\n--- AGREGAR ARTÍCULO Y UNIDADES (escribe 'cancelar' para volver) ---")
+        nombre = leer_texto("Nombre del artículo")
+        categoria = leer_texto("Categoría")
+        precio = leer_precio()
+        series = leer_series()
+
+        print(f"\nSe registrarán {len(series)} unidad(es) de '{nombre}' (${precio:,.2f}) con reparto equitativo.")
+        if not confirmar("¿Confirmar alta por consenso?"):
+            raise Cancelado()
+
+        ok, detalle, res = self.nodo.solicitar_operacion(
+            "AGREGAR_ARTICULO",
+            {"nombre": nombre, "categoria": categoria, "precio": precio, "series": series},
+        )
+        if ok:
+            print(f"\n[OK] {detalle}")
+            print(f"  ID Artículo: {res['id_articulo']} | Asignación por sucursal: {res['sucursales']}")
+        else:
+            print(f"\n[ERROR] {detalle}")
+
+    def op_crear_cliente(self):
+        print("\n--- REGISTRAR CLIENTE (escribe 'cancelar' para volver) ---")
+        datos = {
+            "nombre": leer_texto("Nombre completo"),
+            "correo": leer_correo(),
+            "telefono": leer_texto("Teléfono"),
+            "direccion": leer_texto("Dirección de envío"),
+        }
+        ok, detalle, res = self.nodo.solicitar_operacion("CREAR_CLIENTE", datos)
+        if ok:
+            print(f"\n[OK] Cliente registrado con ID {res['id_cliente']} (v{res['version']}).")
+        else:
+            print(f"\n[ERROR] {detalle}")
+
+    def op_actualizar_cliente(self):
+        print("\n--- ACTUALIZAR CLIENTE ---")
+        clientes = self.mostrar_clientes()
+        if not clientes:
+            return
+        cid = leer_entero("\nID del cliente a modificar")
+        actual = next((c for c in clientes if c["id_cliente"] == cid), None)
+        if not actual:
+            print("  -> Cliente no encontrado.")
+            return
+
+        print("Presiona Enter para conservar el valor actual o escribe 'cancelar'.")
+        datos = {
+            "id_cliente": cid,
+            "version_esperada": actual["version"],
+            "nombre": leer_texto("Nombre", actual["nombre"]),
+            "correo": leer_correo(actual["correo"]),
+            "telefono": leer_texto("Teléfono", actual["telefono"]),
+            "direccion": leer_texto("Dirección", actual["direccion"]),
+        }
+        ok, detalle, res = self.nodo.solicitar_operacion("ACTUALIZAR_CLIENTE", datos)
+        if ok:
+            print(f"\n[OK] Cliente {res['id_cliente']} actualizado a versión {res['version']}.")
+        else:
+            print(f"\n[ERROR] {detalle}")
+
+    def op_comprar_unidad(self):
+        print("\n--- COMPRAR UNIDAD ---")
+        unidades = self.mostrar_inventario()
+        disponibles = [u for u in unidades if u["estado_sucursal"] == "ACTIVA"]
+        if not disponibles:
+            print("\n  -> No hay unidades en sucursales activas para vender.")
+            return
+
+        uid = leer_entero("\nID de la unidad a comprar")
+        unidad = next((u for u in disponibles if u["id_unidad"] == uid), None)
+        if not unidad:
+            print("  -> Unidad no disponible o en sucursal caída.")
+            return
+
+        clientes = self.mostrar_clientes()
+        if not clientes:
+            print("\n  -> Registra primero un cliente antes de vender.")
+            return
+        cid = leer_entero("\nID del cliente comprador")
+        cliente = next((c for c in clientes if c["id_cliente"] == cid), None)
+        if not cliente:
+            print("  -> Cliente no encontrado.")
+            return
+
+        print("\n--- RESUMEN DE COMPRA ---")
+        print(f"  Artículo : {unidad['nombre']} (Serie: {unidad['serie']})")
+        print(f"  Sucursal : Nodo {unidad['id_sucursal_actual']} (Origen: Nodo {unidad['id_sucursal_origen']})")
+        print(f"  Precio   : ${unidad['precio']:,.2f}")
+        print(f"  Cliente  : {cliente['nombre']} (ID {cliente['id_cliente']})")
+        print(f"  Envío a  : {cliente['direccion']}")
+        if not confirmar("¿Confirmar venta?"):
+            raise Cancelado()
+
+        ok, detalle, res = self.nodo.solicitar_operacion(
+            "COMPRAR_UNIDAD",
+            {
+                "id_unidad": unidad["id_unidad"],
+                "id_cliente": cliente["id_cliente"],
+                "version_esperada": unidad["version"],
+            },
+        )
+        if ok:
+            print("\n" + "*" * 50)
+            print(" VENTA CONFIRMADA POR CONSENSO")
+            print(f" ID Venta     : {res['id_venta']}")
+            print(f" ID Unidad    : {res['id_unidad']}")
+            print(f" Código Guía  : {res['codigo_guia']}")
+            print("*" * 50)
+        else:
+            print(f"\n[RECHAZADA] {detalle}")
+
+    def ver_log_consenso(self):
+        if not os.path.exists(self.nodo.log_file):
+            print("\n  (Todavía no existe consenso.log)")
+            return
+        with open(self.nodo.log_file, "r", encoding="utf-8") as f:
+            lineas = f.readlines()[-15:]
+        print("\n--- ÚLTIMAS 15 LÍNEAS DE consenso.log ---")
+        for linea in lineas:
+            print(" ", linea.rstrip())
+
+    # ------------------------------------------------------------------
+    # Bucle de menús
+    # ------------------------------------------------------------------
+    def ejecutar(self):
+        while True:
+            self.encabezado()
+            print(" 1. Comprar una unidad")
+            print(" 2. Consultar inventario disponible")
+            print(" 3. Agregar artículo y unidades")
+            print(" 4. Ver estado y capacidad de sucursales")
+            print(" 5. Consultar clientes")
+            print(" 6. Registrar cliente")
+            print(" 7. Actualizar cliente")
+            print(" 8. Consultar ventas y guías de envío")
+            print(" 9. Probar consenso rápido (PRUEBA_PING)")
+            print("10. Ver últimas líneas de consenso.log")
+            print(" 0. Salir (detener este nodo)")
+
+            try:
+                opcion = input(f"\n[{self.nodo.mi_alias}] Elige una opción: ").strip()
+                if opcion == "0" or opcion.lower() == "salir":
+                    break
+                elif opcion == "1":
+                    self.op_comprar_unidad()
+                elif opcion == "2":
+                    filtro = input("Filtrar por ID de sucursal (Enter para global): ").strip()
+                    sid = int(filtro) if filtro.isdigit() else None
+                    self.mostrar_inventario(sid)
+                elif opcion == "3":
+                    self.op_agregar_articulo()
+                elif opcion == "4":
+                    self.mostrar_sucursales()
+                elif opcion == "5":
+                    self.mostrar_clientes()
+                elif opcion == "6":
+                    self.op_crear_cliente()
+                elif opcion == "7":
+                    self.op_actualizar_cliente()
+                elif opcion == "8":
+                    self.mostrar_ventas()
+                elif opcion == "9":
+                    ok, msg, _ = self.nodo.solicitar_operacion("PRUEBA_PING", {"nota": "demo"})
+                    print(f"\nResultado consenso -> {ok}: {msg}")
+                elif opcion == "10":
+                    self.ver_log_consenso()
+                else:
+                    print("  -> Opción no reconocida.")
+            except Cancelado:
+                print("  -> Operación cancelada.")
+            except (KeyboardInterrupt, EOFError):
+                break
+
+
+def main():
+    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        directorio = {int(k): v for k, v in json.load(f).items()}
+
+    base = BaseLocal(DEFAULT_DB, directorio)
+    logica = LogicaInventario(base)
+    nodo = NodoCluster(config_file=CONFIG_FILE, log_file=CONSENSO_LOG, callbacks=logica.callbacks())
+    logica.conectar_nodo(nodo)
+
+    nodo.iniciar()
+    try:
+        AplicacionCLI(nodo, logica).ejecutar()
+    finally:
+        nodo.detener_nodo()
+        print("\n[*] Nodo detenido correctamente.")
+
+
+if __name__ == "__main__":
+    main()

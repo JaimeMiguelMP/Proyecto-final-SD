@@ -1,7 +1,18 @@
+"""
+    Operaciones de negocio sobre el catálogo de artículos y sus unidades físicas.
+    Cada unidad se identifica por su número de serie y se encuentra en una sucursal.
+    Al crear una unidad, se asigna a la sucursal activa con mayor porcentaje de espacio libre
+"""
+
 from asignacion_inventario import asignar_sucursal, sucursales_con_espacio
 
 
 def agregar_articulo(db, datos, fecha):
+    """Registra un artículo y distribuye cada número de serie entre las sucursales activas.
+
+    Al crear cada unidad, id_sucursal_origen e id_sucursal_actual inician con el mismo valor
+    para poder restaurar su ubicación original en caso de caída y recuperación de la sucursal.
+    """
     series = datos["series"]
     if not isinstance(series, list) or not series or any(
         not isinstance(serie, str) or not serie.strip() for serie in series
@@ -21,6 +32,7 @@ def agregar_articulo(db, datos, fecha):
 
 
 def consultar_inventario(db):
+    """Devuelve todas las unidades con estado DISPONIBLE ordenadas por id_unidad."""
     return [dict(fila) for fila in db.execute("""
         SELECT a.id_articulo, a.nombre, a.categoria, a.precio,
                u.id_unidad, u.serie, u.id_sucursal_actual, u.version

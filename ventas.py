@@ -1,4 +1,17 @@
+"""
+    Gestión atómica de ventas, exclusión mutua por bloqueo optimista y generación de guías.
+    Cada venta se registra con un código de guía único en el formato:
+        IDARTICULO-SERIE-SUCURSAL-IDCLIENTE
+"""
+
+
 def comprar_unidad(db, datos, fecha):
+    """Marca una unidad como VENDIDO y genera su guía de envío en la misma transacción.
+
+    Aplica exclusión mutua mediante actualización condicional sobre estado='DISPONIBLE',
+    version=version_esperada y sucursal ACTIVA. Si dos sucursales intentan comprar la
+    misma unidad a la vez, la segunda falla al encontrar rowcount == 0.
+    """
     unidad = int(datos["id_unidad"])
     cliente = int(datos["id_cliente"])
     fila = db.execute("""
@@ -19,6 +32,7 @@ def comprar_unidad(db, datos, fecha):
 
 
 def registrar_venta(db, fila, unidad, cliente, fecha):
+    """Inserta la venta y construye la guía con formato IDARTICULO-SERIE-SUCURSAL-IDCLIENTE."""
     guia = f'{fila["id_articulo"]}-{fila["serie"]}-{fila["id_sucursal_actual"]}-{cliente}'
     venta = db.execute("""
         INSERT INTO venta (id_cliente, id_unidad, codigo_guia, fecha_venta)

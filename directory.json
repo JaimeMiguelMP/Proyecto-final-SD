@@ -1,6 +1,6 @@
 {
-    "1": {"alias": "nodo1", "ip": "192.168.1.171"},
-    "2": {"alias": "nodo2", "ip": "192.168.1.172"},
-    "3": {"alias": "nodo3", "ip": "192.168.1.173"},
-    "4": {"alias": "nodo4", "ip": "192.168.1.174"}
+    "1": {"alias": "nodo1", "ip": "192.168.1.171", "capacidad_max": 40},
+    "2": {"alias": "nodo2", "ip": "192.168.1.172", "capacidad_max": 50},
+    "3": {"alias": "nodo3", "ip": "192.168.1.173", "capacidad_max": 75},
+    "4": {"alias": "nodo4", "ip": "192.168.1.174", "capacidad_max": 100}
 }

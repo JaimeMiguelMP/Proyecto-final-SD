@@ -1,5 +1,12 @@
 # Contrato de Comunicación JSON (Puerto TCP 5000)
 
+## Exclusión mutua de compras (Ricart–Agrawala)
+
+- `RA_REQUEST` lleva `reloj` (marca de Lamport) y `solicitud` (ID único) en `datos`.
+- `RA_REPLY` concede el permiso y lleva `reloj` y `solicitud`. Puede llegar en la misma conexión como respuesta o en una petición independiente con esos campos en `datos`. En ese último caso se responde `ACK`.
+- `RA_DIFERIDO` confirma la recepción de `solicitud`, pero el permiso llega después mediante `RA_REPLY`.
+- El maestro que coordina una compra pide permiso a todas las demás sucursales configuradas. Si falta alguna respuesta, se aborta la compra. El quórum de consenso se comprueba por separado después de obtener los permisos.
+
 Cada mensaje intercambiado entre nodos es un objeto JSON en UTF-8 terminado con un salto de línea (`\n`).
 
 Estructura base de los paquetes enviados:

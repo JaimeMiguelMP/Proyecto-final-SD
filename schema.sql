@@ -1,6 +1,14 @@
+-- ============================================================================
+-- Esquema relacional SQLite para el Sistema de Inventario Distribuido (4 nodos)
+-- Cada sucursal mantiene una réplica local completa de estas 5 tablas.
+-- La bitácora de elecciones y consenso se almacena fuera de la BD (consenso.log).
+-- ============================================================================
+
 PRAGMA foreign_keys = ON;
 
 -- 1. Sucursales (nodos del clúster)
+-- El id_sucursal coincide con la prioridad del algoritmo Bully y la capacidad:
+-- nodo1 (40) < nodo2 (50) < nodo3 (75) < nodo4 (100, maestro inicial).
 CREATE TABLE IF NOT EXISTS sucursal (
     id_sucursal   INTEGER PRIMARY KEY,
     alias         TEXT NOT NULL UNIQUE,
@@ -19,6 +27,9 @@ CREATE TABLE IF NOT EXISTS articulo (
 );
 
 -- 3. Unidades físicas distribuidas en sucursales
+-- - id_sucursal_origen: sucursal de origen de la unidad (permite retornarla al revivir).
+-- - id_sucursal_actual: ubicación actual (cambia temporalmente si su origen cae).
+-- - version: contador para control de concurrencia por bloqueo optimista.
 CREATE TABLE IF NOT EXISTS unidad (
     id_unidad          INTEGER PRIMARY KEY AUTOINCREMENT,
     id_articulo        INTEGER NOT NULL,
@@ -33,6 +44,7 @@ CREATE TABLE IF NOT EXISTS unidad (
 );
 
 -- 4. Lista distribuida de clientes
+-- Incluye columna 'version' para evitar pérdida de actualizaciones.
 CREATE TABLE IF NOT EXISTS cliente (
     id_cliente     INTEGER PRIMARY KEY AUTOINCREMENT,
     nombre         TEXT NOT NULL,
@@ -44,6 +56,7 @@ CREATE TABLE IF NOT EXISTS cliente (
 );
 
 -- 5. Registro de ventas y guías de envío
+-- Restricción UNIQUE en id_unidad para impedir doble venta a nivel de BD.
 -- Formato de guía: IDARTICULO-SERIE-SUCURSAL-IDCLIENTE
 CREATE TABLE IF NOT EXISTS venta (
     id_venta    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,7 +68,7 @@ CREATE TABLE IF NOT EXISTS venta (
     FOREIGN KEY (id_unidad) REFERENCES unidad(id_unidad)
 );
 
--- Datos iniciales de las 4 sucursales
+-- Configuración inicial de las 4 sucursales (alineada con directory.json)
 INSERT OR IGNORE INTO sucursal (id_sucursal, alias, ip, capacidad_max, estado) VALUES
     (1, 'nodo1', '192.168.1.171', 40, 'ACTIVA'),
     (2, 'nodo2', '192.168.1.172', 50, 'ACTIVA'),

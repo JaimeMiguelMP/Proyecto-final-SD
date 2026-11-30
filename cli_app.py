@@ -1,3 +1,13 @@
+"""
+    Interfaz de consola interactiva y punto de entrada principal de cada sucursal.
+
+    Ejecutar en cada máquina virtual con:
+        python3 /home/jaime-mp/proyecto/cli_app.py
+
+    Todas las escrituras pasan por NodoCluster.solicitar_operacion() para validarse
+    por consenso (quórum 3/4), mientras que las consultas leen la réplica SQLite local.
+"""
+
 import json
 import os
 import re
@@ -10,13 +20,14 @@ from logica_inventario import LogicaInventario
 
 
 class Cancelado(Exception):
-    pass
+    """Excepción interna para abortar un formulario y regresar al menú principal."""
 
 
 # ----------------------------------------------------------------------
-# Validadores de entrada
+# Validadores y utilidades de formato en consola
 # ----------------------------------------------------------------------
 def leer_texto(etiqueta, actual=None):
+    """Solicita un texto no vacío; permite conservar el valor actual con Enter o cancelar."""
     pista = f" [{actual}]" if actual is not None else ""
     while True:
         valor = input(f"{etiqueta}{pista}: ").strip()
@@ -30,6 +41,7 @@ def leer_texto(etiqueta, actual=None):
 
 
 def leer_correo(actual=None):
+    """Solicita y valida sintácticamente un correo electrónico."""
     patron = re.compile(r"^[^\s@]+@[^\s@.]+\.[^\s@.]+(?:\.[^\s@.]+)*$")
     while True:
         valor = leer_texto("Correo electrónico", actual).lower()
@@ -39,6 +51,7 @@ def leer_correo(actual=None):
 
 
 def leer_precio():
+    """Solicita un importe numérico positivo con hasta dos decimales."""
     while True:
         raw = leer_texto("Precio unitario (ej. 125.50)").replace(",", ".")
         try:
@@ -51,6 +64,7 @@ def leer_precio():
 
 
 def leer_series():
+    """Lee una lista de números de serie únicos separados por coma (define la cantidad de unidades)."""
     while True:
         raw = leer_texto("Series separadas por coma (ej. S1,S2,S3,S4)")
         lista = [s.strip() for s in raw.split(",") if s.strip()]
@@ -67,6 +81,7 @@ def leer_series():
 
 
 def leer_entero(etiqueta):
+    """Solicita un ID entero positivo o cancela si se presiona Enter."""
     while True:
         raw = input(f"{etiqueta} (Enter para cancelar): ").strip()
         if not raw or raw.lower() in ("cancelar", "volver"):
@@ -77,11 +92,13 @@ def leer_entero(etiqueta):
 
 
 def confirmar(mensaje):
+    """Pide confirmación explícita [s/N] antes de enviar una escritura al consenso."""
     resp = input(f"{mensaje} [s/N]: ").strip().lower()
     return resp in ("s", "si", "sí")
 
 
 def imprimir_tabla(filas, columnas):
+    """Imprime una lista de diccionarios como tabla alineada en texto plano."""
     if not filas:
         print("\n  (Sin registros)")
         return
@@ -103,11 +120,15 @@ def imprimir_tabla(filas, columnas):
 # Aplicación de consola
 # ----------------------------------------------------------------------
 class AplicacionCLI:
+    """Controla los menús, formularios y vistas de la sucursal en consola."""
+
     def __init__(self, nodo, logica):
         self.nodo = nodo
         self.logica = logica
 
     def encabezado(self):
+        """Muestra el estado vigente del nodo, rol, maestro actual, quórum y nodos caídos."""
+        # Se consulta SQLite (estado consensuado) para que incluso los esclavos muestren los nodos caidos.
         caidos = sorted(self.logica.obtener_nodos_caidos())
         caidos_txt = ", ".join(f"N{n}" for n in caidos) if caidos else "Ninguno"
         rol = "MAESTRO" if self.nodo.soy_maestro else "SUCURSAL"
@@ -121,6 +142,7 @@ class AplicacionCLI:
         print("=" * 72)
 
     def mostrar_sucursales(self):
+        """Despliega capacidad, ocupación, espacio libre y estado de las 4 sucursales."""
         filas = self.logica.listar_sucursales()
         imprimir_tabla(
             filas,
@@ -136,6 +158,7 @@ class AplicacionCLI:
         )
 
     def mostrar_resumen_productos(self, solo_sucursal=None):
+        """Muestra la tabla agregada de cantidad disponible, vendida y total por producto."""
         filas = self.logica.listar_resumen_productos(solo_sucursal)
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
@@ -159,6 +182,7 @@ class AplicacionCLI:
         )
 
     def mostrar_inventario(self, solo_sucursal=None):
+        """Muestra el detalle de cada unidad disponible, su sucursal original/actual y versión."""
         filas = self.logica.listar_inventario(solo_sucursal)
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
@@ -179,6 +203,7 @@ class AplicacionCLI:
         return filas
 
     def mostrar_clientes(self):
+        """Despliega la tabla de clientes con su versión de control optimista."""
         filas = self.logica.listar_clientes()
         imprimir_tabla(
             filas,
@@ -194,6 +219,7 @@ class AplicacionCLI:
         return filas
 
     def mostrar_ventas(self):
+        """Despliega las ventas confirmadas junto con su código de guía y fecha."""
         filas = self.logica.listar_ventas()
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
@@ -210,9 +236,10 @@ class AplicacionCLI:
         )
 
     # ------------------------------------------------------------------
-    # Operaciones con consenso
+    # Operaciones de escritura (vía consenso 3/4)
     # ------------------------------------------------------------------
     def op_agregar_articulo(self):
+        """Captura un producto y su lista de series para darlo de alta por consenso."""
         print("\n--- AGREGAR ARTÍCULO Y UNIDADES (escribe 'cancelar' para volver) ---")
         nombre = leer_texto("Nombre del artículo")
         categoria = leer_texto("Categoría")
@@ -234,6 +261,7 @@ class AplicacionCLI:
             print(f"\n[ERROR] {detalle}")
 
     def op_crear_cliente(self):
+        """Registra un nuevo cliente en las 4 réplicas."""
         print("\n--- REGISTRAR CLIENTE (escribe 'cancelar' para volver) ---")
         datos = {
             "nombre": leer_texto("Nombre completo"),
@@ -248,6 +276,7 @@ class AplicacionCLI:
             print(f"\n[ERROR] {detalle}")
 
     def op_actualizar_cliente(self):
+        """Edita los datos de un cliente enviando su version_esperada para bloqueo optimista."""
         print("\n--- ACTUALIZAR CLIENTE ---")
         clientes = self.mostrar_clientes()
         if not clientes:
@@ -274,6 +303,7 @@ class AplicacionCLI:
             print(f"\n[ERROR] {detalle}")
 
     def op_comprar_unidad(self):
+        """Flujo guiado de compra con resumen previo, bloqueo optimista y despliegue de guía."""
         print("\n--- COMPRAR UNIDAD ---")
         unidades = self.mostrar_inventario()
         disponibles = [u for u in unidades if u["estado_sucursal"] == "ACTIVA"]
@@ -325,6 +355,7 @@ class AplicacionCLI:
             print(f"\n[RECHAZADA] {detalle}")
 
     def ver_log_consenso(self):
+        """Muestra las últimas 15 entradas registradas en consenso.log."""
         if not os.path.exists(self.nodo.log_file):
             print("\n  (Todavía no existe consenso.log)")
             return
@@ -335,9 +366,10 @@ class AplicacionCLI:
             print(" ", linea.rstrip())
 
     # ------------------------------------------------------------------
-    # Bucle de menús
+    # Bucle principal de menú
     # ------------------------------------------------------------------
     def ejecutar(self):
+        """Ciclo interactivo principal; Enter vacío refresca el encabezado con el estado actual."""
         while True:
             self.encabezado()
             print(" 1. Comprar una unidad")
@@ -406,6 +438,7 @@ class AplicacionCLI:
 
 
 def main():
+    """Inicializa la base local, conecta los callbacks de negocio y arranca el nodo y su consola."""
     with open(CONFIG_FILE, "r", encoding="utf-8") as f:
         directorio = {int(k): v for k, v in json.load(f).items()}
 

@@ -1,8 +1,19 @@
+"""
+    Operaciones de consulta, alta y actualización de clientes con bloqueo optimista.
+"""
+
+
 def consultar_clientes(db):
+    """Retorna la lista completa de clientes replicada en el nodo local."""
     return [dict(fila) for fila in db.execute("SELECT * FROM cliente ORDER BY id_cliente")]
 
 
 def guardar_cliente(db, datos, fecha, actualizar=False):
+    """Inserta un cliente nuevo o actualiza uno existente validando su versión.
+
+    En actualizaciones, la cláusula WHERE id_cliente = ? AND version = ? impide
+    sobrescribir silenciosamente cambios confirmados por otro nodo.
+    """
     campos = tuple(datos[clave] for clave in ("nombre", "correo", "telefono", "direccion"))
     if actualizar:
         cliente = int(datos["id_cliente"])
@@ -23,4 +34,5 @@ def guardar_cliente(db, datos, fecha, actualizar=False):
 
 
 def actualizar_cliente(db, datos, fecha):
+    """Envoltorio explícito para la operación consensuada ACTUALIZAR_CLIENTE."""
     return guardar_cliente(db, datos, fecha, actualizar=True)

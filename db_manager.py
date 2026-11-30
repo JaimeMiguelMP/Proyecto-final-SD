@@ -1,14 +1,26 @@
+"""
+    Capa de acceso a datos SQLite transaccional por nodo.
+
+    Administra conexiones con integridad referencial (foreign_keys=ON), modo WAL para
+    lecturas concurrentes, transacciones ACID con bloqueo inmediato (BEGIN IMMEDIATE)
+    y volcado/restauración completa para sincronizar nodos que se recuperan.
+"""
+
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 
 from init_db import DEFAULT_SCHEMA
 
+# Orden topológico para respetar llaves foráneas al exportar e importar la BD completa
 TABLAS_ORDEN = ("sucursal", "articulo", "cliente", "unidad", "venta")
 
 
 class BaseLocal:
+    """Encapsula la réplica SQLite local de una sucursal."""
+
     def __init__(self, ruta, directorio):
+        """Inicializa el esquema y alinea la tabla sucursal con directory.json."""
         self.ruta = Path(ruta)
         self.ruta.parent.mkdir(parents=True, exist_ok=True)
         with self.conexion() as db:
@@ -24,7 +36,7 @@ class BaseLocal:
                     if fila[0] not in ids
                 ),
             )
-            # Un directorio idéntico en cada réplica configura el mismo estado inicial.
+            # Evita colisiones temporales de UNIQUE(alias/ip) al actualizar el directorio en lote.
             db.execute("UPDATE sucursal SET alias = '@' || id_sucursal, ip = '@' || id_sucursal")
             db.executemany(
                 """
@@ -46,6 +58,7 @@ class BaseLocal:
 
     @contextmanager
     def conexion(self):
+        """Abre una conexión SQLite con durabilidad completa y llaves foráneas activas."""
         db = sqlite3.connect(self.ruta, isolation_level=None, timeout=10)
         db.row_factory = sqlite3.Row
         try:
@@ -57,12 +70,14 @@ class BaseLocal:
 
     @contextmanager
     def transaccion(self):
+        """Ejecuta un bloque dentro de una transacción exclusiva (BEGIN IMMEDIATE)."""
         with self.conexion() as db:
             db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
 
     def exportar_bd(self):
+        """Serializa las 5 tablas de negocio a diccionarios para responder SOLICITUD_SYNC."""
         with self.conexion() as db:
             return {
                 tabla: [dict(fila) for fila in db.execute(f"SELECT * FROM {tabla}").fetchall()]
@@ -70,9 +85,11 @@ class BaseLocal:
             }
 
     def importar_bd(self, tablas):
+        """Reemplaza atómicamente el estado local con la instantánea recibida del maestro."""
         if not tablas:
             return
         with self.conexion() as db:
+            # Se desactivan temporalmente las FK para vaciar y recargar tablas en una sola transacción.
             db.execute("PRAGMA foreign_keys = OFF")
             db.execute("BEGIN IMMEDIATE")
             try:

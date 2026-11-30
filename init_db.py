@@ -1,3 +1,12 @@
+"""
+    Inicialización y carga de datos de demostración para la base SQLite local.
+
+    Uso por línea de comandos:
+        python3 init_db.py                  # Crea la BD si no existe
+        python3 init_db.py --reset          # Borra y recrea la BD vacía
+        python3 init_db.py --reset --demo   # Recrea la BD y precarga datos iniciales
+"""
+
 import json
 import os
 import sqlite3
@@ -10,7 +19,9 @@ DEFAULT_CONFIG = os.path.join(BASE_DIR, "directory.json")
 
 
 def inicializar_bd(db_path=DEFAULT_DB, schema_path=DEFAULT_SCHEMA, reiniciar=False):
+    """Crea la base SQLite aplicando schema.sql; opcionalmente elimina archivos previos."""
     if reiniciar:
+        # En modo WAL, SQLite genera archivos auxiliares -wal y -shm que también deben limpiarse.
         for sufijo in ("", "-wal", "-shm"):
             ruta = db_path + sufijo
             if os.path.exists(ruta):
@@ -31,7 +42,8 @@ def inicializar_bd(db_path=DEFAULT_DB, schema_path=DEFAULT_SCHEMA, reiniciar=Fal
 
 
 def cargar_datos_demo(db_path=DEFAULT_DB, config_path=DEFAULT_CONFIG):
-    # Importaciones locales para evitar importación circular con db_manager.py
+    """Precarga clientes, inventario inicial y una venta de muestra usando los modulos de negocio."""
+    # Importaciones locales para evitar dependencia con db_manager.py
     from clientes import guardar_cliente
     from db_manager import BaseLocal
     from inventario import agregar_articulo
@@ -41,13 +53,13 @@ def cargar_datos_demo(db_path=DEFAULT_DB, config_path=DEFAULT_CONFIG):
         directorio = {int(k): v for k, v in json.load(f).items()}
 
     base = BaseLocal(db_path, directorio)
-    fecha = "2026-12-01 09:00:00"
+    fecha = "2026-12-01 09:00:00" #Fecha simulada para la carga de datos demo
 
     with base.transaccion() as db:
         if db.execute("SELECT COUNT(*) FROM articulo").fetchone()[0] > 0:
             print("[*] La base ya contiene datos; se omite la carga demo.")
             return
-
+        #Clientes de ejemplo para registrar ventas de muestra y pruebas de concurrencia
         c1 = guardar_cliente(
             db,
             {
@@ -71,19 +83,19 @@ def cargar_datos_demo(db_path=DEFAULT_DB, config_path=DEFAULT_CONFIG):
         guardar_cliente(
             db,
             {
-                "nombre": "El manotas",
-                "correo": "soy_manotas@gmail.com",
+                "nombre": "Sofia Ramirez",
+                "correo": "sofia.ramirez@gmail.com",
                 "telefono": "5530003003",
                 "direccion": "Calle Madero 45, Cuauhtemoc",
             },
             fecha,
         )
 
-        # 2 unidades disponibles en cada sucursal (1, 2, 3 y 4)
+        # 8 unidades distribuidas proporcionalmente según la capacidad de cada sucursal (40, 50, 75, 100)
         agregar_articulo(
             db,
             {
-                "nombre": "Laptop Perrona 14",
+                "nombre": "Laptop Pro 14",
                 "categoria": "Computo",
                 "precio": 18500.00,
                 "series": ["LP01", "LP02", "LP03", "LP04"],
@@ -100,7 +112,7 @@ def cargar_datos_demo(db_path=DEFAULT_DB, config_path=DEFAULT_CONFIG):
             },
             fecha,
         )
-        # 1 unidad adicional para registrar una venta inicial de muestra (guia 3-MN01-1-1)
+        # 1 unidad adicional para registrar una venta inicial de muestra con guía generada
         agregar_articulo(
             db,
             {
@@ -118,7 +130,7 @@ def cargar_datos_demo(db_path=DEFAULT_DB, config_path=DEFAULT_CONFIG):
             fecha,
         )
 
-    print("[*] Datos demo cargados: 3 clientes, 8 unidades disponibles (2/sucursal) y 1 venta.")
+    print("[*] Datos demo cargados: 3 clientes, 8 unidades disponibles (reparto proporcional) y 1 venta.")
 
 
 if __name__ == "__main__":

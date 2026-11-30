@@ -1,3 +1,14 @@
+"""
+    Núcleo de red, tolerancia a fallas, elección Bully y consenso por mayoría (3/4).
+
+    Cada instancia representa una sucursal del clúster que:
+    - Escucha mensajes JSON delimitados por salto de línea en el puerto TCP 5000.
+    - Elige al nodo maestro mediante el algoritmo Bully (mayor ID = mayor capacidad).
+    - Monitorea la disponibilidad del clúster por heartbeats periódicos.
+    - Coordina escrituras distribuidas exigiendo mayoría de votos (quórum >= 3/4).
+    - Registra toda la bitácora de elecciones, votos y commits en consenso.log.
+"""
+
 import json
 import os
 import socket
@@ -16,6 +27,7 @@ FALLOS_PARA_CAIDA = 2
 
 
 def obtener_ip_local():
+    """Detecta la IP de la interfaz de red local hacia la subred del clúster."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("192.168.1.254", 80))
@@ -28,18 +40,23 @@ def obtener_ip_local():
 
 
 def obtener_timestamp():
+    """Genera una marca de tiempo legible para bitácoras y BD."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 class NodoCluster:
+    """Administra la comunicación TCP, elección Bully, monitoreo y consenso de una sucursal."""
+
     def __init__(self, config_file=CONFIG_FILE, log_file=CONSENSO_LOG, callbacks=None):
+        """Carga el directorio de nodos, identifica el ID local e inicializa locks de concurrencia."""
         self.log_file = log_file
         self.io_lock = threading.Lock()
         self.estado_lock = threading.Lock()
+        # Serializa las escrituras en el maestro para evitar condiciones de carrera.
         self.consenso_lock = threading.Lock()
         self.detener = threading.Event()
 
-        # Hooks que conectan db_manager.py y logica_inventario.py
+        # Hooks inyectados desde logica_inventario.py para desacoplar la red de SQLite.
         self.callbacks = callbacks or {}
 
         with open(config_file, "r", encoding="utf-8") as f:
@@ -56,6 +73,7 @@ class NodoCluster:
         self.nodos_caidos = set()
 
     def _detectar_mi_id(self):
+        """Asocia la IP local de la VM con su ID configurado en directory.json."""
         for nid, info in self.directorio.items():
             if info["ip"] == self.mi_ip:
                 return nid
@@ -63,26 +81,31 @@ class NodoCluster:
 
     @property
     def soy_maestro(self):
+        """Indica si este nodo ejerce actualmente el rol de coordinador/maestro."""
         return self.maestro_id == self.mi_id
 
     @property
     def quorum(self):
+        """Calcula la mayoría requerida para confirmar escrituras (3 de 4 nodos)."""
         return (len(self.directorio) // 2) + 1
 
     # ------------------------------------------------------------------
     # Utilidades de I/O y Transporte TCP
     # ------------------------------------------------------------------
     def log_consenso(self, evento):
+        """Agrega un evento con timestamp y nodo emisor al archivo externo consenso.log."""
         linea = f"[{obtener_timestamp()}] [Nodo {self.mi_id} - {self.mi_alias}] {evento}"
         with self.io_lock:
             with open(self.log_file, "a", encoding="utf-8") as f:
                 f.write(linea + "\n")
 
     def imprimir(self, texto):
+        """Imprime avisos de consola de forma segura entre hilos."""
         with self.io_lock:
             print(texto, flush=True)
 
     def enviar_paquete(self, destino_id, paquete, timeout=3.0):
+        """Envía un paquete JSON por TCP a otro nodo y devuelve su respuesta decodificada."""
         ip = self.directorio[destino_id]["ip"]
         paquete.setdefault("origen_id", self.mi_id)
         paquete.setdefault("timestamp", obtener_timestamp())
@@ -104,6 +127,7 @@ class NodoCluster:
     # Arranque, Servidor TCP y Enrutamiento de Mensajes
     # ------------------------------------------------------------------
     def iniciar(self):
+        """Levanta el servidor TCP, sincroniza la BD si ya hay maestro, ejecuta Bully e inicia heartbeats."""
         threading.Thread(target=self._hilo_servidor, daemon=True).start()
         time.sleep(0.5)
 
@@ -117,9 +141,10 @@ class NodoCluster:
             yo_estaba_caido = self.mi_id in caidos_bd
             self.nodos_caidos.update(caidos_bd - {self.mi_id})
 
-            # En Bully estricto, si mi ID es mayor al maestro actual, reclamo liderazgo
+            # Bully: un nodo recuperado con mayor ID reclama el liderazgo tras sincronizarse.
             if self.mi_id > maestro_detectado:
                 self.iniciar_eleccion_bully()
+                # Si este nodo figuraba como CAIDA antes de retomar el liderazgo, dispara su retorno de stock.
                 if self.soy_maestro and yo_estaba_caido:
                     cb_rec = self.callbacks.get("on_nodo_recuperado")
                     if cb_rec:
@@ -130,13 +155,16 @@ class NodoCluster:
         threading.Thread(target=self._hilo_heartbeat, daemon=True).start()
 
     def detener_nodo(self):
+        """Señaliza a los hilos de red y monitoreo para terminar ordenadamente."""
         self.detener.set()
 
     def _consultar_caidos_bd(self):
+        """Consulta en SQLite qué sucursales están marcadas con estado CAIDA."""
         fn = self.callbacks.get("obtener_nodos_caidos")
         return set(fn()) if fn else set()
 
     def _hilo_servidor(self):
+        """Acepta conexiones TCP entrantes y delega cada petición a un hilo trabajador."""
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("0.0.0.0", PORT))
@@ -157,6 +185,7 @@ class NodoCluster:
             server.close()
 
     def _atender_conexion(self, conn, addr):
+        """Lee un mensaje JSON por línea, lo procesa y devuelve la respuesta serializada."""
         with conn:
             try:
                 conn.settimeout(10.0)
@@ -171,6 +200,7 @@ class NodoCluster:
                 pass
 
     def _procesar_paquete(self, paquete):
+        """Despacha cada tipo de mensaje definido en contract_json.md."""
         tipo = paquete.get("tipo")
         origen = paquete.get("origen_id")
         datos = paquete.get("datos", {})
@@ -182,6 +212,7 @@ class NodoCluster:
             return {"tipo": "MAESTRO_ACTUAL", "origen_id": self.mi_id, "maestro_id": self.maestro_id}
 
         if tipo == "ELECCION":
+            # Si un nodo con menor ID inicia elección, respondo OK y tomo el control del proceso Bully.
             if origen is not None and origen < self.mi_id:
                 if not self.soy_maestro:
                     threading.Thread(target=self.iniciar_eleccion_bully, daemon=True).start()
@@ -243,6 +274,7 @@ class NodoCluster:
     # Algoritmo Bully (Elección de Maestro)
     # ------------------------------------------------------------------
     def _descubrir_maestro_existente(self):
+        """Consulta a los demás nodos (de mayor a menor ID) si ya existe un maestro activo."""
         for nid in sorted(self.directorio.keys(), reverse=True):
             if nid == self.mi_id:
                 continue
@@ -252,6 +284,7 @@ class NodoCluster:
         return None
 
     def _sincronizar_con_maestro(self, maestro_id):
+        """Solicita una copia completa de las 5 tablas al maestro actual y la importa localmente."""
         resp = self.enviar_paquete(maestro_id, {"tipo": "SOLICITUD_SYNC"}, timeout=5.0)
         if resp and resp.get("tipo") == "SYNC_DATA":
             importar_fn = self.callbacks.get("importar_bd")
@@ -260,6 +293,7 @@ class NodoCluster:
             self.log_consenso(f"SYNC_RECIBIDA desde Maestro Nodo {maestro_id}")
 
     def iniciar_eleccion_bully(self):
+        """Ejecuta el algoritmo Bully: consulta a nodos de mayor ID; si ninguno responde, asume liderazgo."""
         with self.estado_lock:
             if self.en_eleccion:
                 return
@@ -283,6 +317,7 @@ class NodoCluster:
             self.imprimir(f"\n[*] Asumiendo rol de MAESTRO (Nodo {self.mi_id})")
             self._anunciar_coordinador()
         else:
+            # Un nodo superior respondió OK; esperar su anuncio COORDINADOR o reintentar si cayó.
             time.sleep(3.0)
             with self.estado_lock:
                 still_waiting = self.en_eleccion
@@ -291,6 +326,7 @@ class NodoCluster:
                 self.iniciar_eleccion_bully()
 
     def _anunciar_coordinador(self):
+        """Notifica a todas las demás sucursales que este nodo es el nuevo maestro."""
         for nid in self.directorio:
             if nid != self.mi_id:
                 self.enviar_paquete(
@@ -300,9 +336,10 @@ class NodoCluster:
                 )
 
     # ------------------------------------------------------------------
-    # Monitoreo de Salud (Heartbeats)
+    # Monitoreo (Heartbeats)
     # ------------------------------------------------------------------
     def _hilo_heartbeat(self):
+        """Bucle periódico de detección de fallas: el maestro vigila sucursales; sucursales vigilan al maestro."""
         while not self.detener.is_set():
             time.sleep(HEARTBEAT_INTERVALO)
             if self.soy_maestro:
@@ -311,6 +348,7 @@ class NodoCluster:
                 self._verificar_maestro()
 
     def _verificar_maestro(self):
+        """Comprueba si el maestro responde; tras FALLOS_PARA_CAIDA inicia elección Bully."""
         if self.maestro_id is None or self.maestro_id == self.mi_id:
             return
         resp = self.enviar_paquete(self.maestro_id, {"tipo": "HEARTBEAT"}, timeout=2.0)
@@ -325,12 +363,14 @@ class NodoCluster:
                 self.log_consenso(f"FALLA_DETECTADA Maestro Nodo {caido}")
                 self.imprimir(f"\n[!] Maestro Nodo {caido} no responde. Iniciando elección Bully...")
                 self.iniciar_eleccion_bully()
+                # Si este nodo ganó la elección, redistribuye el inventario del maestro anterior.
                 if self.soy_maestro:
                     cb_caida = self.callbacks.get("on_nodo_caido")
                     if cb_caida:
                         cb_caida(caido)
 
     def _verificar_sucursales(self):
+        """El maestro sondea a cada sucursal e inicia redistribución o devolución ante cambios de estado."""
         for nid in self.directorio:
             if nid == self.mi_id:
                 continue
@@ -355,10 +395,10 @@ class NodoCluster:
                         cb_caida(nid)
 
     # ------------------------------------------------------------------
-    # Consenso por Mayoría (API que llamarán CLI y Lógica de Inventario)
+    # Consenso por Mayoría (API que llaman CLI y Lógica de Inventario)
     # ------------------------------------------------------------------
     def solicitar_operacion(self, operacion, payload):
-        """Punto de entrada único para cualquier escritura distribuida."""
+        """Punto de entrada único para escrituras: coordina localmente si es maestro o reenvía al maestro."""
         if self.soy_maestro:
             return self.coordinar_consenso(operacion, payload)
 
@@ -375,14 +415,16 @@ class NodoCluster:
         return resp.get("exito", False), resp.get("detalle", ""), resp.get("resultado")
 
     def coordinar_consenso(self, operacion, payload):
+        """Ejecuta el protocolo de consenso por mayoría (3/4): validar -> votar -> commit."""
         with self.consenso_lock:
             tx_id = f"tx-{uuid.uuid4().hex[:8]}"
             payload_resuelto = dict(payload)
+            # El maestro fija una única fecha para que las 4 réplicas guarden registros idénticos.
             payload_resuelto.setdefault("fecha", obtener_timestamp())
 
             self.log_consenso(f"PROPUESTA_INICIADA tx={tx_id} op={operacion}")
 
-            # 1. Validación local del maestro (bloqueo optimista / capacidad / integridad)
+            # 1. Validación local del maestro (bloqueo optimista, capacidad e integridad)
             validar_fn = self.callbacks.get("validar_operacion")
             if validar_fn:
                 ok_local, motivo = validar_fn(operacion, payload_resuelto)
@@ -390,7 +432,7 @@ class NodoCluster:
                     self.log_consenso(f"ABORT_LOCAL tx={tx_id} op={operacion} motivo={motivo}")
                     return False, motivo, None
 
-            # 2. Recolectar votos del clúster (el maestro cuenta como 1 voto a favor)
+            # 2. Recolectar votos del clúster (el maestro ya aporta 1 voto a favor)
             votos_ok = 1
             participantes = []
             motivos_rechazo = []
@@ -415,7 +457,7 @@ class NodoCluster:
                 f"CONTEO_VOTOS tx={tx_id} votos={votos_ok}/{len(self.directorio)} quorum={self.quorum}"
             )
 
-            # 3. Decisión por mayoría
+            # 3. Decisión por mayoría (requiere al menos 3 de 4 votos)
             if votos_ok < self.quorum:
                 self.log_consenso(f"ABORT_SIN_QUORUM tx={tx_id} op={operacion}")
                 extra = f" Motivo: {motivos_rechazo[0]}" if motivos_rechazo else ""
@@ -425,7 +467,7 @@ class NodoCluster:
                     None,
                 )
 
-            # 4. Aplicar COMMIT local y replicar a nodos activos
+            # 4. Aplicar COMMIT en el maestro y replicarlo a los nodos que votaron a favor
             aplicar_fn = self.callbacks.get("aplicar_operacion")
             try:
                 resultado = aplicar_fn(operacion, payload_resuelto) if aplicar_fn else None
@@ -448,6 +490,7 @@ class NodoCluster:
 
 
 if __name__ == "__main__":
+    # Modo de prueba aislado para verificar Bully, heartbeats y quórum sin el menú de inventario.
     nodo = NodoCluster()
     nodo.iniciar()
     try:

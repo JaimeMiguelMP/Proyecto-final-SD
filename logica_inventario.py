@@ -1,3 +1,11 @@
+"""
+    Capa de integración (puente) entre NodoCluster y los módulos de negocio sobre SQLite.
+    
+    Traduce las operaciones consensuadas en llamadas a inventario, clientes, ventas y
+    redistribución, provee los callbacks requeridos por cluster.py y expone consultas
+    de solo lectura para la interfaz de consola.
+"""
+
 import sqlite3
 import threading
 
@@ -7,6 +15,7 @@ from inventario import agregar_articulo, consultar_inventario
 from redistribucion import recuperar_sucursal, redistribuir_caida
 from ventas import comprar_unidad
 
+# Mapa de operaciones permitidas dentro del protocolo de consenso distribuido
 OPERACIONES = {
     "AGREGAR_ARTICULO": agregar_articulo,
     "CREAR_CLIENTE": guardar_cliente,
@@ -19,14 +28,19 @@ OPERACIONES = {
 
 
 class LogicaInventario:
+    """Conecta la base de datos local con los eventos de consenso y tolerancia a fallas."""
+
     def __init__(self, base):
+        """Recibe una instancia de BaseLocal (db_manager.py)."""
         self.base = base
         self.nodo = None
 
     def conectar_nodo(self, nodo):
+        """Asocia la instancia de NodoCluster para poder disparar operaciones ante fallas/recuperaciones."""
         self.nodo = nodo
 
     def callbacks(self):
+        """Devuelve el diccionario de hooks que consume NodoCluster."""
         return {
             "validar_operacion": self.validar_operacion,
             "aplicar_operacion": self.aplicar_operacion,
@@ -41,6 +55,11 @@ class LogicaInventario:
     # Callbacks de consenso y sincronización
     # ------------------------------------------------------------------
     def validar_operacion(self, operacion, payload):
+        """Simula la operación dentro de una transacción con ROLLBACK para emitir VOTO_OK o VOTO_RECHAZO.
+
+        Al ejecutar exactamente la misma función de negocio y deshacerla, se validan sin duplicar
+        código todas las reglas: bloqueo optimista (version), capacidad, FK y restricciones UNIQUE.
+        """
         if operacion == "PRUEBA_PING":
             return True, "OK"
         funcion = OPERACIONES.get(operacion)
@@ -62,6 +81,7 @@ class LogicaInventario:
                     db.execute("ROLLBACK")
 
     def aplicar_operacion(self, operacion, payload):
+        """Ejecuta definitivamente la operación con COMMIT en SQLite tras alcanzarse el quórum."""
         if operacion == "PRUEBA_PING":
             return {"ok": True}
         funcion = OPERACIONES.get(operacion)
@@ -73,14 +93,16 @@ class LogicaInventario:
             return funcion(db, payload, fecha)
 
     def obtener_nodos_caidos(self):
+        """Retorna el conjunto de IDs de sucursales cuyo estado replicado en BD es CAIDA."""
         with self.base.conexion() as db:
             filas = db.execute("SELECT id_sucursal FROM sucursal WHERE estado = 'CAIDA'").fetchall()
             return {fila["id_sucursal"] for fila in filas}
 
     # ------------------------------------------------------------------
-    # Eventos de tolerancia a fallas (corren en hilo aparte para no bloquear heartbeats)
+    # Eventos de tolerancia a fallas (en hilo separado para no bloquear heartbeats)
     # ------------------------------------------------------------------
     def on_nodo_caido(self, nid):
+        """Coordina por consenso la redistribución del inventario de una sucursal caída."""
         def _tarea():
             if not self.nodo or not self.nodo.soy_maestro:
                 return
@@ -96,6 +118,7 @@ class LogicaInventario:
         threading.Thread(target=_tarea, daemon=True).start()
 
     def on_nodo_recuperado(self, nid):
+        """Coordina por consenso la reactivación y devolución de unidades a su id_sucursal_origen."""
         def _tarea():
             if not self.nodo or not self.nodo.soy_maestro:
                 return
@@ -114,6 +137,7 @@ class LogicaInventario:
     # Consultas de lectura local para el menú CLI
     # ------------------------------------------------------------------
     def listar_sucursales(self):
+        """Devuelve cada sucursal con su capacidad máxima, unidades ocupadas, libres y estado."""
         with self.base.conexion() as db:
             filas = db.execute("""
                 SELECT
@@ -133,6 +157,7 @@ class LogicaInventario:
             return [dict(f) for f in filas]
 
     def listar_inventario(self, id_sucursal=None):
+        """Lista las unidades disponibles con su sucursal original y actual (global o por una sucursal)."""
         filtro = "AND u.id_sucursal_actual = ?" if id_sucursal is not None else ""
         params = (id_sucursal,) if id_sucursal is not None else ()
         with self.base.conexion() as db:
@@ -157,10 +182,12 @@ class LogicaInventario:
             return [dict(f) for f in filas]
 
     def listar_clientes(self):
+        """Devuelve la lista compartida de clientes almacenada en la réplica local."""
         with self.base.conexion() as db:
             return consultar_clientes(db)
 
     def listar_ventas(self):
+        """Devuelve el historial completo de ventas con su guía de envío, cliente y artículo."""
         with self.base.conexion() as db:
             filas = db.execute("""
                 SELECT
@@ -184,6 +211,7 @@ class LogicaInventario:
             return [dict(f) for f in filas]
 
     def listar_resumen_productos(self, id_sucursal=None):
+        """Agrupa existencias (disponibles, vendidas y total) por producto de forma global o por sucursal."""
         with self.base.conexion() as db:
             if id_sucursal is None:
                 filas = db.execute("""

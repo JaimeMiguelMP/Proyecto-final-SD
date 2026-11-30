@@ -1,0 +1,66 @@
+# Sistema de Inventario Distribuido (4 Nodos)
+
+Sistema distribuido de gestión de inventario, clientes y ventas implementado exclusivamente con la **biblioteca estándar de Python 3** y **SQLite (modo WAL)** sobre un clúster de 4 máquinas virtuales Debian.
+
+## Arquitectura y topología
+
+| Nodo | Alias | IP estática | Capacidad máx. | Rol / Prioridad Bully |
+| :---: | :---: | :---: | :---: | :--- |
+| 1 | `nodo1` | `192.168.1.171` | 40 | Menor prioridad (nodo de control Ansible) |
+| 2 | `nodo2` | `192.168.1.172` | 50 | Sucursal |
+| 3 | `nodo3` | `192.168.1.173` | 75 | Sucursal (asume liderazgo si cae `nodo4`) |
+| 4 | `nodo4` | `192.168.1.174` | 100 | Mayor capacidad — **Maestro inicial** |
+
+- **Comunicación:** Sockets TCP en el puerto `5000` con mensajes JSON por línea (ver `contract_json.md`).
+- **Elección de maestro:** Algoritmo **Bully** alineado con la capacidad de cada sucursal.
+- **Consenso:** Mayoría estricta (**quórum 3 de 4 nodos**) coordinada por el maestro; las evidencias de elecciones, votos y commits se registran en el archivo externo `consenso.log` (fuera de SQLite).
+- **Concurrencia y consistencia:** Bloqueo inmediato en SQLite (`BEGIN IMMEDIATE`), serialización de propuestas en el maestro (`consenso_lock`) y **bloqueo optimista** por `version` en compras y actualizaciones de clientes.
+- **Tolerancia a fallas:** Detección por *heartbeats*, redistribución proporcional de inventario al caer una sucursal, sincronización total (`SOLICITUD_SYNC`) al reconectarse y retorno de las unidades `DISPONIBLE` a su `id_sucursal_origen`.
+
+## Mapa de archivos
+
+| Capa | Archivo | Responsabilidad |
+| :--- | :--- | :--- |
+| **Configuración y BD** | `directory.json` | Directorio estático de nodos, IPs y capacidades máximas. |
+| | `schema.sql` | Esquema relacional de las 5 tablas (`sucursal`, `articulo`, `unidad`, `cliente`, `venta`). |
+| | `init_db.py` | Creación, reinicio (`--reset`) y carga de datos iniciales de demostración (`--demo`). |
+| | `db_manager.py` | Conexiones SQLite WAL/ACID, `exportar_bd()` e `importar_bd()`. |
+| **Reglas de negocio** | `asignacion_inventario.py` | Selección proporcional de sucursal según mayor porcentaje de espacio libre. |
+| | `inventario.py` | Alta de artículos/unidades por lista de series y consulta de disponibles. |
+| | `clientes.py` | Consulta, alta y edición de clientes con control optimista por `version`. |
+| | `ventas.py` | Compra atómica con exclusión mutua y guía `IDARTICULO-SERIE-SUCURSAL-IDCLIENTE`. |
+| | `redistribucion.py` | Redistribución por caída (`REDISTRIBUIR_CAIDA`) y retorno a origen (`DEVOLVER_ARTICULOS`). |
+| **Red e interfaz** | `cluster.py` | Servidor TCP, *heartbeats*, algoritmo Bully, quórum `3/4` y escritura en `consenso.log`. |
+| | `logica_inventario.py` | Puente de *callbacks* entre `cluster.py` y SQLite (validación por `ROLLBACK`, commits y consultas). |
+| | `cli_app.py` | Menú interactivo de consola y punto de entrada de cada sucursal. |
+| **Documentación** | `contract_json.md` | Especificación de paquetes JSON del puerto TCP 5000. |
+
+## Despliegue y ejecución
+
+1. **Propagar código desde `nodo1` (`192.168.1.171`) con Ansible:**
+
+```bash
+ansible-playbook -i inventory.ini deploy.yml -k -K
+```
+
+2. **Reiniciar las 4 bases con datos iniciales limpios y borrar bitácoras previas:**
+
+```bash
+ansible -i inventory.ini nodos -m shell -a "rm -f /home/jaime-mp/proyecto/consenso.log && python3 /home/jaime-mp/proyecto/init_db.py --reset --demo" -k
+```
+
+3. **Arrancar cada sucursal (en cada VM):**
+
+```bash
+python3 /home/jaime-mp/proyecto/cli_app.py
+```
+
+*(Para portabilidad sin depender de la red física al trasladar o importar las VMs, configurar el adaptador de red de las 4 máquinas virtuales en modo **Host-Only** conservando las IPs estáticas `192.168.1.171`–`192.168.1.174`.)*
+
+## Escenarios de verificación rápida
+
+1. **Reparto proporcional:** Opción `3` en `nodo1` dando de alta un artículo con 4 series (`MI01,MI02,MI03,MI04`); verificar distribución en opción `2` y `4` desde otro nodo.
+2. **Exclusión mutua (bloqueo optimista):** Abrir opción `1` en dos nodos sobre la misma unidad, confirmar en el primero (emite guía) y confirmar en el segundo (rechazada por cambio de versión).
+3. **Caída y retorno de sucursal:** Detener `nodo2` (opción `0`); comprobar redistribución en `nodo1`/`nodo4` y, al volver a arrancar `nodo2`, verificar que sus unidades disponibles regresan a `S. Actual = 2`.
+4. **Caída de maestro (Bully):** Detener `nodo4`; `nodo3` asume liderazgo y redistribuye el inventario de `nodo4`. Al reiniciar `nodo4`, sincroniza cambios, recupera liderazgo y recobra sus unidades disponibles.
+5. **Pérdida de quórum y bitácora:** Con 2 nodos abajo, ejecutar opción `9` (`PRUEBA_PING`) para validar el rechazo por falta de mayoría (`2/4`) e inspeccionar opción `10` (`consenso.log`).

@@ -6,7 +6,7 @@ Sistema distribuido de gestión de inventario, clientes y ventas implementado ex
 
 | Nodo | Alias | IP estática | Capacidad máx. | Rol / Prioridad Bully |
 | :---: | :---: | :---: | :---: | :--- |
-| 1 | `nodo1` | `192.168.1.171` | 40 | Menor prioridad (nodo de control Ansible) |
+| 1 | `nodo1` | `192.168.1.171` | 40 | Sucursal (menor prioridad) |
 | 2 | `nodo2` | `192.168.1.172` | 50 | Sucursal |
 | 3 | `nodo3` | `192.168.1.173` | 75 | Sucursal (asume liderazgo si cae `nodo4`) |
 | 4 | `nodo4` | `192.168.1.174` | 100 | Mayor capacidad — **Maestro inicial** |
@@ -35,27 +35,31 @@ Sistema distribuido de gestión de inventario, clientes y ventas implementado ex
 | | `cli_app.py` | Menú interactivo de consola y punto de entrada de cada sucursal. |
 | **Documentación** | `contract_json.md` | Especificación de paquetes JSON del puerto TCP 5000. |
 
+## Requisitos previos
+
+No se requieren librerías externas de Python (`pip`). En cada nodo del clúster únicamente debe estar instalado **Python 3** y **SQLite 3**. Si alguno no está presente en Debian, instalarlo como administrador (`root`):
+
+```bash
+apt update
+apt install -y python3 sqlite3
+```
+
 ## Despliegue y ejecución
 
-1. **Propagar código desde `nodo1` (`192.168.1.171`) con Ansible:**
+1. **Distribuir los archivos en todos los nodos:** copiar todos los archivos fuente del proyecto (`.py`, `schema.sql` y `directory.json`) en el directorio de trabajo de cada una de las 4 máquinas virtuales, verificando que todas compartan exactamente la misma configuración de red en `directory.json` y tengan conectividad por el puerto TCP `5000`.
+
+2. **Inicializar la base de datos en cada nodo:** desde la carpeta del proyecto en cada VM, crear la base limpia (con datos iniciales de demostración opcionales mediante `--demo`) y eliminar bitácoras previas si existieran:
 
 ```bash
-ansible-playbook -i inventory.ini deploy.yml -k -K
+rm -f consenso.log
+python3 init_db.py --reset --demo
 ```
 
-2. **Reiniciar las 4 bases con datos iniciales limpios y borrar bitácoras previas:**
+3. **Ejecutar cada sucursal:** iniciar la aplicación de consola en cada uno de los 4 nodos:
 
 ```bash
-ansible -i inventory.ini nodos -m shell -a "rm -f /home/jaime-mp/proyecto/consenso.log && python3 /home/jaime-mp/proyecto/init_db.py --reset --demo" -k
+python3 cli_app.py
 ```
-
-3. **Arrancar cada sucursal (en cada VM):**
-
-```bash
-python3 /home/jaime-mp/proyecto/cli_app.py
-```
-
-*(Para portabilidad sin depender de la red física al trasladar o importar las VMs, configurar el adaptador de red de las 4 máquinas virtuales en modo **Host-Only** conservando las IPs estáticas `192.168.1.171`–`192.168.1.174`.)*
 
 ## Escenarios de verificación rápida
 

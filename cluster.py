@@ -18,6 +18,8 @@ import time
 import uuid
 from datetime import datetime
 
+from eleccion_maestro import EleccionMaestro
+
 PORT = 5000
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "directory.json")
@@ -69,6 +71,7 @@ class NodoCluster:
 
         self.maestro_id = None
         self.en_eleccion = False
+        self.eleccion_maestro = EleccionMaestro(self)
         self.fallos_consecutivos = {nid: 0 for nid in self.directorio if nid != self.mi_id}
         self.nodos_caidos = set()
 
@@ -212,23 +215,10 @@ class NodoCluster:
             return {"tipo": "MAESTRO_ACTUAL", "origen_id": self.mi_id, "maestro_id": self.maestro_id}
 
         if tipo == "ELECCION":
-            # Si un nodo con menor ID inicia elección, respondo OK y tomo el control del proceso Bully.
-            if origen is not None and origen < self.mi_id:
-                if not self.soy_maestro:
-                    threading.Thread(target=self.iniciar_eleccion_bully, daemon=True).start()
-                else:
-                    threading.Thread(target=self._anunciar_coordinador, daemon=True).start()
-            return {"tipo": "OK_ELECCION", "origen_id": self.mi_id}
+            return self.eleccion_maestro.recibir_eleccion(origen)
 
         if tipo == "COORDINADOR":
-            nuevo_maestro = datos.get("maestro_id")
-            with self.estado_lock:
-                self.maestro_id = nuevo_maestro
-                self.en_eleccion = False
-                self.nodos_caidos.discard(nuevo_maestro)
-            self.log_consenso(f"NUEVO_MAESTRO reconocido: Nodo {nuevo_maestro}")
-            self.imprimir(f"\n[*] Nuevo nodo maestro elegido: Nodo {nuevo_maestro}")
-            return {"tipo": "ACK", "origen_id": self.mi_id}
+            return self.eleccion_maestro.recibir_coordinador(origen, datos.get("maestro_id"))
 
         if tipo == "SOLICITUD_OPERACION":
             if not self.soy_maestro:
@@ -293,47 +283,8 @@ class NodoCluster:
             self.log_consenso(f"SYNC_RECIBIDA desde Maestro Nodo {maestro_id}")
 
     def iniciar_eleccion_bully(self):
-        """Ejecuta el algoritmo Bully: consulta a nodos de mayor ID; si ninguno responde, asume liderazgo."""
-        with self.estado_lock:
-            if self.en_eleccion:
-                return
-            self.en_eleccion = True
-
-        self.log_consenso("ELECCION_BULLY iniciada")
-        mayores = [nid for nid in self.directorio if nid > self.mi_id]
-        alguien_respondio = False
-
-        for nid in mayores:
-            resp = self.enviar_paquete(nid, {"tipo": "ELECCION"}, timeout=2.0)
-            if resp and resp.get("tipo") == "OK_ELECCION":
-                alguien_respondio = True
-
-        if not alguien_respondio:
-            with self.estado_lock:
-                self.maestro_id = self.mi_id
-                self.en_eleccion = False
-                self.nodos_caidos.update(self._consultar_caidos_bd() - {self.mi_id})
-            self.log_consenso(f"ELEGIDO_MAESTRO Nodo {self.mi_id}")
-            self.imprimir(f"\n[*] Asumiendo rol de MAESTRO (Nodo {self.mi_id})")
-            self._anunciar_coordinador()
-        else:
-            # Un nodo superior respondió OK; esperar su anuncio COORDINADOR o reintentar si cayó.
-            time.sleep(3.0)
-            with self.estado_lock:
-                still_waiting = self.en_eleccion
-                self.en_eleccion = False
-            if still_waiting:
-                self.iniciar_eleccion_bully()
-
-    def _anunciar_coordinador(self):
-        """Notifica a todas las demás sucursales que este nodo es el nuevo maestro."""
-        for nid in self.directorio:
-            if nid != self.mi_id:
-                self.enviar_paquete(
-                    nid,
-                    {"tipo": "COORDINADOR", "datos": {"maestro_id": self.mi_id}},
-                    timeout=2.0,
-                )
+        """Inicia una elección de maestro desde el arranque o el monitoreo."""
+        self.eleccion_maestro.iniciar()
 
     # ------------------------------------------------------------------
     # Monitoreo (Heartbeats)

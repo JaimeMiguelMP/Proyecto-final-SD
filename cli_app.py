@@ -108,7 +108,7 @@ class AplicacionCLI:
         self.logica = logica
 
     def encabezado(self):
-        caidos = sorted(self.nodo.nodos_caidos)
+        caidos = sorted(self.logica.obtener_nodos_caidos())
         caidos_txt = ", ".join(f"N{n}" for n in caidos) if caidos else "Ninguno"
         rol = "MAESTRO" if self.nodo.soy_maestro else "SUCURSAL"
         print("\n" + "=" * 72)
@@ -128,10 +128,33 @@ class AplicacionCLI:
                 ("id_sucursal", "ID", 3),
                 ("alias", "Sucursal", 8),
                 ("ip", "IP", 13),
-                ("capacidad_max", "Cap.", 4),
-                ("ocupados", "Ocup.", 5),
+                ("capacidad_max", "Capacidad", 9),
+                ("ocupados", "Ocupados", 8),
                 ("libres", "Libres", 6),
                 ("estado", "Estado", 6),
+            ],
+        )
+
+    def mostrar_resumen_productos(self, solo_sucursal=None):
+        filas = self.logica.listar_resumen_productos(solo_sucursal)
+        for f in filas:
+            f["precio_fmt"] = f"${f['precio']:,.2f}"
+        titulo = (
+            f"--- CANTIDAD POR PRODUCTO (Sucursal {solo_sucursal}) ---"
+            if solo_sucursal is not None
+            else "--- CANTIDAD POR PRODUCTO (GLOBAL) ---"
+        )
+        print(f"\n{titulo}")
+        imprimir_tabla(
+            filas,
+            [
+                ("id_articulo", "ID Art.", 7),
+                ("nombre", "Producto", 18),
+                ("categoria", "Categoría", 11),
+                ("precio_fmt", "Precio", 10),
+                ("disponibles", "Disponibles", 11),
+                ("vendidas", "Vendidas", 8),
+                ("total", "Total", 5),
             ],
         )
 
@@ -142,15 +165,15 @@ class AplicacionCLI:
         imprimir_tabla(
             filas,
             [
-                ("id_unidad", "ID Unid", 7),
+                ("id_unidad", "ID Unidad", 9),
                 ("nombre", "Artículo", 16),
                 ("categoria", "Categoría", 11),
-                ("serie", "Serie", 8),
+                ("serie", "Serie", 6),
                 ("precio_fmt", "Precio", 10),
-                ("id_sucursal_origen", "Orig", 4),
-                ("id_sucursal_actual", "Act", 4),
-                ("estado_sucursal", "Est.Suc", 7),
-                ("version", "Ver", 3),
+                ("id_sucursal_origen", "S. Original", 17),
+                ("id_sucursal_actual", "S. Actual", 15),
+                ("estado_sucursal", "Estado Sucursal", 15),
+                ("version", "Versión", 7),
             ],
         )
         return filas
@@ -330,14 +353,30 @@ class AplicacionCLI:
             print(" 0. Salir (detener este nodo)")
 
             try:
-                opcion = input(f"\n[{self.nodo.mi_alias}] Elige una opción: ").strip()
+                opcion = input(f"\n[{self.nodo.mi_alias}] Elige una opción (Enter para refrescar): ").strip()
+                if not opcion:
+                    continue
                 if opcion == "0" or opcion.lower() == "salir":
                     break
                 elif opcion == "1":
                     self.op_comprar_unidad()
                 elif opcion == "2":
                     filtro = input("Filtrar por ID de sucursal (Enter para global): ").strip()
-                    sid = int(filtro) if filtro.isdigit() else None
+                    if not filtro:
+                        sid = None
+                    elif filtro.isdigit() and int(filtro) in self.nodo.directorio:
+                        sid = int(filtro)
+                        if sid in self.logica.obtener_nodos_caidos():
+                            print(
+                                f"\n[!] Aviso: La sucursal {sid} está CAÍDA "
+                                "(sus unidades disponibles fueron redistribuidas)."
+                            )
+                    else:
+                        validos = ", ".join(str(k) for k in sorted(self.nodo.directorio))
+                        print(f"  -> Entrada inválida. Indica un solo ID ({validos}) o presiona Enter para global.")
+                        continue
+                    self.mostrar_resumen_productos(sid)
+                    print("\n--- DETALLE DE UNIDADES DISPONIBLES ---")
                     self.mostrar_inventario(sid)
                 elif opcion == "3":
                     self.op_agregar_articulo()
@@ -362,6 +401,8 @@ class AplicacionCLI:
                 print("  -> Operación cancelada.")
             except (KeyboardInterrupt, EOFError):
                 break
+            except Exception as exc:
+                print(f"\n[ERROR] No se pudo completar la acción: {exc}")
 
 
 def main():

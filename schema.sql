@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS venta (
 
 -- Datos iniciales de las 4 sucursales
 INSERT OR IGNORE INTO sucursal (id_sucursal, alias, ip, capacidad_max, estado) VALUES
-    (1, 'nodo1', '192.168.1.171', 10, 'ACTIVA'),
-    (2, 'nodo2', '192.168.1.172', 10, 'ACTIVA'),
-    (3, 'nodo3', '192.168.1.173', 10, 'ACTIVA'),
-    (4, 'nodo4', '192.168.1.174', 10, 'ACTIVA');
+    (1, 'nodo1', '192.168.1.171', 40, 'ACTIVA'),
+    (2, 'nodo2', '192.168.1.172', 50, 'ACTIVA'),
+    (3, 'nodo3', '192.168.1.173', 75, 'ACTIVA'),
+    (4, 'nodo4', '192.168.1.174', 100, 'ACTIVA');

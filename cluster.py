@@ -194,6 +194,7 @@ class NodoCluster:
             with self.estado_lock:
                 self.maestro_id = nuevo_maestro
                 self.en_eleccion = False
+                self.nodos_caidos.discard(nuevo_maestro)
             self.log_consenso(f"NUEVO_MAESTRO reconocido: Nodo {nuevo_maestro}")
             self.imprimir(f"\n[*] Nuevo nodo maestro elegido: Nodo {nuevo_maestro}")
             return {"tipo": "ACK", "origen_id": self.mi_id}

@@ -182,3 +182,38 @@ class LogicaInventario:
                 ORDER BY v.id_venta
             """).fetchall()
             return [dict(f) for f in filas]
+
+    def listar_resumen_productos(self, id_sucursal=None):
+        with self.base.conexion() as db:
+            if id_sucursal is None:
+                filas = db.execute("""
+                    SELECT
+                        a.id_articulo,
+                        a.nombre,
+                        a.categoria,
+                        a.precio,
+                        COALESCE(SUM(CASE WHEN u.estado = 'DISPONIBLE' THEN 1 ELSE 0 END), 0) AS disponibles,
+                        COALESCE(SUM(CASE WHEN u.estado = 'VENDIDO' THEN 1 ELSE 0 END), 0) AS vendidas,
+                        COUNT(u.id_unidad) AS total
+                    FROM articulo AS a
+                    LEFT JOIN unidad AS u ON u.id_articulo = a.id_articulo
+                    GROUP BY a.id_articulo
+                    ORDER BY a.id_articulo
+                """).fetchall()
+            else:
+                filas = db.execute("""
+                    SELECT
+                        a.id_articulo,
+                        a.nombre,
+                        a.categoria,
+                        a.precio,
+                        COALESCE(SUM(CASE WHEN u.estado = 'DISPONIBLE' THEN 1 ELSE 0 END), 0) AS disponibles,
+                        COALESCE(SUM(CASE WHEN u.estado = 'VENDIDO' THEN 1 ELSE 0 END), 0) AS vendidas,
+                        COUNT(u.id_unidad) AS total
+                    FROM articulo AS a
+                    JOIN unidad AS u ON u.id_articulo = a.id_articulo
+                    WHERE u.id_sucursal_actual = ?
+                    GROUP BY a.id_articulo
+                    ORDER BY a.id_articulo
+                """, (id_sucursal,)).fetchall()
+            return [dict(f) for f in filas]

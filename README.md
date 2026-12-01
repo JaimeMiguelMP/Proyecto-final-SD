@@ -17,6 +17,25 @@ Sistema distribuido de gestión de inventario, clientes y ventas implementado ex
 - **Concurrencia y consistencia:** Bloqueo inmediato en SQLite (`BEGIN IMMEDIATE`), serialización de propuestas en el maestro (`consenso_lock`) y **bloqueo optimista** por `version` en compras y actualizaciones de clientes.
 - **Tolerancia a fallas:** Detección por *heartbeats*, redistribución proporcional de inventario al caer una sucursal, sincronización total (`SOLICITUD_SYNC`) al reconectarse y retorno de las unidades `DISPONIBLE` a su `id_sucursal_origen`.
 
+El maestro informa éxito cuando recibe confirmaciones de guardado de una mayoría,
+no solo votos. Si falta un COMMIT o su respuesta, intenta reparar la réplica con
+una copia completa; si no puede, la deja pendiente y no utiliza sus votos hasta
+actualizarla. Si no alcanza las confirmaciones necesarias, muestra **PENDIENTE**
+y no acepta otra escritura hasta recuperar esa mayoría. La operación puede estar
+guardada: hay que consultar su resultado antes de repetirla.
+
+La sincronización sigue una sola secuencia bajo el lock del maestro: exportar,
+enviar, importar y recibir confirmación. Durante ella esperan las escrituras; el
+nodo que se incorpora no vota ni envía operaciones hasta quedar sincronizado.
+La copia incluye los contadores internos de SQLite para conservar los próximos
+IDs. La elección finaliza al recibir el anuncio del coordinador; un anuncio
+repetido del mismo maestro no borra votos de operaciones en curso.
+
+Los reintentos pendientes se mantienen en memoria. Esta corrección cubre pérdidas
+de mensajes y recuperación durante la ejecución; no incorpora un registro
+distribuido persistente para resolver operaciones pendientes tras un reinicio
+total del clúster.
+
 ## Mapa de archivos
 
 | Capa | Archivo | Responsabilidad |
@@ -67,6 +86,8 @@ VMs, incluyendo `validaciones.py`. Después reiniciar con `python3 cli_app.py`.
 No es necesario borrar la base de datos. Las compras ahora incluyen la versión
 del cliente mostrado en el resumen; actualizar todos los nodos evita mezclar
 solicitudes antiguas sin ese campo con el código nuevo.
+La sincronización también requiere la misma versión en todas las VMs: usa los
+mensajes `APLICAR_SYNC`, `SYNC_ACK` y `SYNC_COMPLETA`.
 
 Las entradas incorrectas muestran el motivo y permiten volver a escribirlas.
 Los límites de cada campo se documentan en `contract_json.md`. Las tablas envuelven

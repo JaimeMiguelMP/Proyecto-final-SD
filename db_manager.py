@@ -82,10 +82,15 @@ class BaseLocal:
             # correspondan exactamente al mismo instante lógico sin escrituras intermedias.
             db.execute("BEGIN DEFERRED")
             try:
-                return {
+                tablas = {
                     tabla: [dict(fila) for fila in db.execute(f"SELECT * FROM {tabla}").fetchall()]
                     for tabla in TABLAS_ORDEN
                 }
+                # También copiar los contadores: pueden superar al último ID visible.
+                tablas["_secuencias"] = [dict(fila) for fila in db.execute(
+                    "SELECT name, seq FROM sqlite_sequence ORDER BY name"
+                )]
+                return tablas
             finally:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
@@ -101,6 +106,7 @@ class BaseLocal:
             try:
                 for tabla in reversed(TABLAS_ORDEN):
                     db.execute(f"DELETE FROM {tabla}")
+                db.execute("DELETE FROM sqlite_sequence WHERE name IN ('articulo', 'cliente', 'unidad', 'venta')")
                 for tabla in TABLAS_ORDEN:
                     filas = tablas.get(tabla, [])
                     if not filas:
@@ -110,6 +116,12 @@ class BaseLocal:
                     cols_sql = ", ".join(columnas)
                     sql = f"INSERT INTO {tabla} ({cols_sql}) VALUES ({placeholders})"
                     db.executemany(sql, [tuple(fila[c] for c in columnas) for fila in filas])
+                if "_secuencias" in tablas:
+                    db.execute("DELETE FROM sqlite_sequence WHERE name IN ('articulo', 'cliente', 'unidad', 'venta')")
+                    db.executemany("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (
+                        (fila["name"], fila["seq"]) for fila in tablas["_secuencias"]
+                        if fila["name"] in TABLAS_ORDEN
+                    ))
                 # Verifica integridad referencial completa antes de confirmar la importación.
                 if db.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("Instantánea inconsistente: violación de llaves foráneas")

@@ -40,8 +40,11 @@ class EleccionMaestro:
             return {"tipo": "ERROR", "detalle": "COORDINADOR requiere un nodo de mayor ID"}
 
         with nodo.estado_lock:
+            cambio = nodo.maestro_id != nuevo_maestro
             nodo.maestro_id = nuevo_maestro
             nodo.nodos_caidos.discard(nuevo_maestro)
+            if cambio:
+                nodo.propuestas_validadas.clear()
             self.coordinador_recibido.set()
         nodo.log_consenso(f"NUEVO_MAESTRO reconocido: Nodo {nuevo_maestro}")
         nodo.imprimir(f"\n[*] Nuevo nodo maestro elegido: Nodo {nuevo_maestro}")
@@ -63,6 +66,7 @@ class EleccionMaestro:
             if nodo.detener.is_set() or self.coordinador_recibido.is_set():
                 return
             nodo.maestro_id = nodo.mi_id
+            nodo.sincronizando = False
             nodo.nodos_caidos.update(nodo._consultar_caidos_bd() - {nodo.mi_id})
         nodo.log_consenso(f"ELEGIDO_MAESTRO Nodo {nodo.mi_id}")
         nodo.imprimir(f"\n[*] Asumiendo rol de MAESTRO (Nodo {nodo.mi_id})")

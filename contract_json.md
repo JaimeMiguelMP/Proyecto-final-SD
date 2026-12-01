@@ -11,7 +11,7 @@ Estructura base de los paquetes enviados:
 ## 1. Infraestructura, Elección Bully y Tolerancia a Fallas
 
 - **`HEARTBEAT`**: Verificación periódica de disponibilidad cada 3 segundos (2 fallos consecutivos marcan caída).
-  - Respuesta: `{"tipo": "HEARTBEAT_ACK", "origen_id": 2, "es_maestro": false}`
+  - Respuesta: `{"tipo": "HEARTBEAT_ACK", "origen_id": 2, "es_maestro": false, "sincronizado": true}`
 - **`QUIEN_ES_MAESTRO`**: Enviado por un nodo al iniciar o reconectarse para descubrir al coordinador activo.
   - Respuesta: `{"tipo": "MAESTRO_ACTUAL", "origen_id": 4, "maestro_id": 4}`
 - **`ELECCION`**: Mensaje del algoritmo Bully enviado a nodos con `id > mi_id` (mayor capacidad).
@@ -32,10 +32,27 @@ Estructura base de los paquetes enviados:
   - Datos: `{"tx_id": "tx-a1b2c3d4", "operacion": "<OP>", "payload": {...}}`
   - Respuesta: `{"tipo": "COMMIT_ACK", "tx_id": "..."}` o `{"tipo": "COMMIT_ERROR", "tx_id": "...", "detalle": "..."}`
 
+El maestro comprueba el `tx_id` y el `origen_id` de cada `VOTO_OK` y `COMMIT_ACK`.
+Solo informa éxito tras reunir confirmaciones de guardado de una mayoría. Un
+`SYNC_ACK` también confirma la reparación mediante una copia que incluye la
+operación. Las réplicas pendientes no votan hasta ser reparadas. Si no se alcanza
+esa mayoría, se informa un resultado pendiente y se retienen nuevas escrituras
+hasta reparar la replicación; no se anuncia una cancelación de lo ya guardado.
+
 ## 3. Sincronización de Nodos Recuperados
 
-- **`SOLICITUD_SYNC`**: Al arrancar o revivir, el nodo solicita la instantánea completa de las 5 tablas al maestro.
-  - Respuesta: `{"tipo": "SYNC_DATA", "tablas": {"sucursal": [...], "articulo": [...], "cliente": [...], "unidad": [...], "venta": [...]}, "origen_id": 4}`
+- **`SOLICITUD_SYNC`**: Al arrancar o revivir, el nodo pide al maestro que le envíe una copia completa. Mientras espera, no vota ni envía escrituras. No retiene su lock local mientras espera la red.
+  - El maestro mantiene su lock de escrituras y envía `APLICAR_SYNC` al solicitante.
+  - Respuesta final: `{"tipo": "SYNC_COMPLETA", "origen_id": 4}` o `SYNC_ERROR`.
+- **`APLICAR_SYNC`**: El maestro envía las 5 tablas y los contadores de IDs internos.
+  - Datos: `{"tablas": {"sucursal": [...], "articulo": [...], "cliente": [...], "unidad": [...], "venta": [...], "_secuencias": [{"name": "cliente", "seq": 3}]}}`
+  - La réplica importa todo atómicamente bajo su lock de escrituras, limpia los votos anteriores y confirma con `{"tipo": "SYNC_ACK", "origen_id": 2}`. Ante un error responde `SYNC_ERROR`.
+  - El maestro libera su lock después de esa confirmación. Así ninguna escritura nueva se intercala entre la descarga y la importación.
+
+La misma copia repara un COMMIT o su ACK perdido, sin volver a ejecutar la venta.
+Se reintenta antes de otra operación y durante los heartbeats. Es necesario
+actualizar los cuatro programas juntos; la respuesta antigua `SYNC_DATA` ya no
+se utiliza.
 
 ## 4. Operaciones de Negocio (`operacion` y campos de `payload`)
 

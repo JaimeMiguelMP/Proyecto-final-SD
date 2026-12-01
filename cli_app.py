@@ -332,7 +332,7 @@ class AplicacionCLI:
             print(f"\n[OK] {detalle}")
             print(f"  ID Artículo: {res['id_articulo']} | Asignación por sucursal: {res['sucursales']}")
         else:
-            print(f"\n[ERROR] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_crear_cliente(self):
         """Registra un nuevo cliente en las 4 réplicas."""
@@ -347,7 +347,7 @@ class AplicacionCLI:
         if ok:
             print(f"\n[OK] Cliente registrado con ID {res['id_cliente']} (v{res['version']}).")
         else:
-            print(f"\n[ERROR] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_actualizar_cliente(self):
         """Edita los datos de un cliente enviando su version_esperada para bloqueo optimista."""
@@ -370,7 +370,7 @@ class AplicacionCLI:
         if ok:
             print(f"\n[OK] Cliente {res['id_cliente']} actualizado a versión {res['version']}.")
         else:
-            print(f"\n[ERROR] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_comprar_unidad(self):
         """Flujo guiado de compra con resumen previo, bloqueo optimista y despliegue de guía."""
@@ -408,7 +408,7 @@ class AplicacionCLI:
             print(f" Código Guía  : {res['codigo_guia']}")
             print("*" * 50)
         else:
-            print(f"\n[RECHAZADA] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[RECHAZADA]'} {detalle}")
 
     def ver_log_consenso(self):
         """Muestra las últimas 15 entradas registradas en consenso.log."""

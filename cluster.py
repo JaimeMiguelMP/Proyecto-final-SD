@@ -54,7 +54,7 @@ class NodoCluster:
         self.io_lock = threading.Lock()
         self.estado_lock = threading.Lock()
         # Serializa las escrituras en el maestro para evitar condiciones de carrera entre propuestas.
-        self.consenso_lock = threading.Lock()
+        self.consenso_lock = threading.RLock()
         self.detener = threading.Event()
 
         # Hooks inyectados desde logica_inventario.py para desacoplar la red de SQLite.
@@ -76,6 +76,9 @@ class NodoCluster:
         # Registro en memoria de propuestas votadas (tx_id -> (maestro, operacion, payload))
         # para rechazar cualquier COMMIT que no corresponda a una votación previa del maestro.
         self.propuestas_validadas = {}
+        self.replicas_pendientes = set()
+        self.commit_sin_quorum = False
+        self.sincronizando = False
 
     def _detectar_mi_id(self):
         """Asocia la IP local de la VM con su ID configurado en directory.json."""
@@ -133,6 +136,7 @@ class NodoCluster:
     # ------------------------------------------------------------------
     def iniciar(self):
         """Levanta el servidor TCP, sincroniza la BD si ya hay maestro, ejecuta Bully e inicia heartbeats."""
+        self.sincronizando = True
         threading.Thread(target=self._hilo_servidor, daemon=True).start()
         time.sleep(0.5)
 
@@ -141,7 +145,8 @@ class NodoCluster:
 
         if maestro_detectado is not None:
             self.maestro_id = maestro_detectado
-            self._sincronizar_con_maestro(maestro_detectado)
+            if not self._sincronizar_con_maestro(maestro_detectado):
+                raise RuntimeError("No se pudo sincronizar con el maestro. Vuelve a iniciar este nodo.")
             caidos_bd = self._consultar_caidos_bd()
             yo_estaba_caido = self.mi_id in caidos_bd
             self.nodos_caidos.update(caidos_bd - {self.mi_id})
@@ -156,6 +161,8 @@ class NodoCluster:
                         cb_rec(self.mi_id)
         else:
             self.iniciar_eleccion_bully()
+            if not self.soy_maestro and not self._sincronizar_con_maestro(self.maestro_id):
+                raise RuntimeError("No se pudo sincronizar con el maestro. Vuelve a iniciar este nodo.")
 
         threading.Thread(target=self._hilo_heartbeat, daemon=True).start()
 
@@ -211,7 +218,10 @@ class NodoCluster:
         datos = paquete.get("datos", {})
 
         if tipo == "HEARTBEAT":
-            return {"tipo": "HEARTBEAT_ACK", "origen_id": self.mi_id, "es_maestro": self.soy_maestro}
+            return {
+                "tipo": "HEARTBEAT_ACK", "origen_id": self.mi_id,
+                "es_maestro": self.soy_maestro, "sincronizado": not self.sincronizando,
+            }
 
         if tipo == "QUIEN_ES_MAESTRO":
             return {"tipo": "MAESTRO_ACTUAL", "origen_id": self.mi_id, "maestro_id": self.maestro_id}
@@ -220,15 +230,6 @@ class NodoCluster:
             return self.eleccion_maestro.recibir_eleccion(origen)
 
         if tipo == "COORDINADOR":
-            nuevo_maestro = datos.get("maestro_id")
-            with self.estado_lock:
-                self.maestro_id = nuevo_maestro
-                self.en_eleccion = False
-                self.nodos_caidos.discard(nuevo_maestro)
-                self.propuestas_validadas.clear()
-            self.log_consenso(f"NUEVO_MAESTRO reconocido: Nodo {nuevo_maestro}")
-            self.imprimir(f"\n[*] Nuevo nodo maestro elegido: Nodo {nuevo_maestro}")
-            return {"tipo": "ACK", "origen_id": self.mi_id}
             return self.eleccion_maestro.recibir_coordinador(origen, datos.get("maestro_id"))
 
         if tipo == "SOLICITUD_OPERACION":
@@ -237,16 +238,48 @@ class NodoCluster:
             exito, detalle, res = self.coordinar_consenso(datos["operacion"], datos["payload"])
             return {"tipo": "RESULTADO_OPERACION", "exito": exito, "detalle": detalle, "resultado": res}
 
+        if tipo == "SOLICITUD_SYNC":
+            # El maestro mantiene su cola detenida hasta recibir el ACK de importación.
+            ok = origen in self.directorio and origen != self.mi_id and self._sincronizar_replica(origen)
+            return {"tipo": "SYNC_COMPLETA" if ok else "SYNC_ERROR", "origen_id": self.mi_id}
+
+        if tipo in ("PROPUESTA_CONSENSO", "COMMIT", "APLICAR_SYNC"):
+            with self.consenso_lock:
+                return self._procesar_escritura(tipo, origen, datos)
+
+        return {"tipo": "ERROR", "detalle": f"Tipo desconocido: {tipo}"}
+
+    def _procesar_escritura(self, tipo, origen, datos):
+        """Serializa votos, aplicación de cambios e importación en cada réplica."""
+        if tipo == "APLICAR_SYNC":
+            if origen != self.maestro_id:
+                return {"tipo": "SYNC_ERROR", "origen_id": self.mi_id}
+            importar_fn = self.callbacks.get("importar_bd")
+            if not importar_fn:
+                return {"tipo": "SYNC_ERROR", "origen_id": self.mi_id}
+            try:
+                importar_fn(datos["tablas"])
+            except Exception as exc:
+                self.sincronizando = True
+                self.log_consenso(f"SYNC_ERROR error={exc}")
+                return {"tipo": "SYNC_ERROR", "origen_id": self.mi_id}
+            self.propuestas_validadas.clear()
+            self.replicas_pendientes.clear()
+            self.commit_sin_quorum = False
+            self.sincronizando = False
+            self.log_consenso(f"SYNC_RECIBIDA desde Maestro Nodo {origen}")
+            return {"tipo": "SYNC_ACK", "origen_id": self.mi_id}
+
         if tipo == "PROPUESTA_CONSENSO":
             tx_id = datos.get("tx_id")
             operacion = datos.get("operacion")
             payload = datos.get("payload")
-            if origen != self.maestro_id:
+            if origen != self.maestro_id or self.sincronizando:
                 self.log_consenso(f"VOTO_RECHAZO tx={tx_id} op={operacion} motivo=origen_no_maestro")
                 return {
                     "tipo": "VOTO_RECHAZO",
                     "tx_id": tx_id,
-                    "motivo": "El emisor no es el maestro actual",
+                    "motivo": "El emisor no es el maestro actual o la réplica se está sincronizando",
                     "origen_id": self.mi_id,
                 }
             validar_fn = self.callbacks.get("validar_operacion")
@@ -265,7 +298,7 @@ class NodoCluster:
             payload = datos.get("payload")
             with self.estado_lock:
                 esperada = self.propuestas_validadas.pop(tx_id, None)
-            if origen != self.maestro_id or esperada != (origen, operacion, payload):
+            if self.sincronizando or origen != self.maestro_id or esperada != (origen, operacion, payload):
                 self.log_consenso(f"COMMIT_RECHAZADO tx={tx_id} op={operacion} origen={origen}")
                 return {
                     "tipo": "COMMIT_ERROR",
@@ -283,14 +316,6 @@ class NodoCluster:
             self.log_consenso(f"COMMIT_APLICADO tx={tx_id} op={operacion}")
             return {"tipo": "COMMIT_ACK", "tx_id": tx_id, "origen_id": self.mi_id}
 
-        if tipo == "SOLICITUD_SYNC":
-            exportar_fn = self.callbacks.get("exportar_bd")
-            tablas = exportar_fn() if exportar_fn else {}
-            self.log_consenso(f"SYNC_ENVIADA hacia Nodo {origen}")
-            return {"tipo": "SYNC_DATA", "tablas": tablas, "origen_id": self.mi_id}
-
-        return {"tipo": "ERROR", "detalle": f"Tipo desconocido: {tipo}"}
-
     # ------------------------------------------------------------------
     # Algoritmo Bully (Elección de Maestro)
     # ------------------------------------------------------------------
@@ -305,13 +330,36 @@ class NodoCluster:
         return None
 
     def _sincronizar_con_maestro(self, maestro_id):
-        """Solicita una copia completa de las 5 tablas al maestro actual y la importa localmente."""
+        """Pide al maestro que envíe e importe la copia antes de reabrir las escrituras."""
+        with self.consenso_lock:
+            self.sincronizando = True
+        # No mantener el lock local: el maestro debe poder devolver APLICAR_SYNC.
         resp = self.enviar_paquete(maestro_id, {"tipo": "SOLICITUD_SYNC"}, timeout=5.0)
-        if resp and resp.get("tipo") == "SYNC_DATA":
-            importar_fn = self.callbacks.get("importar_bd")
-            if importar_fn:
-                importar_fn(resp.get("tablas", {}))
-            self.log_consenso(f"SYNC_RECIBIDA desde Maestro Nodo {maestro_id}")
+        return bool(resp and resp.get("tipo") == "SYNC_COMPLETA" and not self.sincronizando)
+
+    def _sincronizar_replica(self, nid):
+        """Copia completa bajo el mismo lock que las ventas: exportar -> importar -> ACK."""
+        with self.consenso_lock:
+            if not self.soy_maestro or self.sincronizando:
+                return False
+            self.replicas_pendientes.add(nid)
+            exportar_fn = self.callbacks.get("exportar_bd")
+            if not exportar_fn:
+                return False
+            resp = self.enviar_paquete(nid, {
+                "tipo": "APLICAR_SYNC", "datos": {"tablas": exportar_fn()},
+            }, timeout=5.0)
+            if resp and resp.get("tipo") == "SYNC_ACK" and resp.get("origen_id") == nid:
+                self.replicas_pendientes.discard(nid)
+                self.log_consenso(f"SYNC_CONFIRMADA Nodo {nid}")
+                return True
+            return False
+
+    def _reparar_replicas(self):
+        """Reintenta las copias pendientes antes de aceptar otra escritura."""
+        with self.consenso_lock:
+            for nid in sorted(self.replicas_pendientes - self.nodos_caidos):
+                self._sincronizar_replica(nid)
 
     def iniciar_eleccion_bully(self):
         """Inicia una elección de maestro desde el arranque o el monitoreo."""
@@ -325,6 +373,7 @@ class NodoCluster:
         while not self.detener.is_set():
             time.sleep(HEARTBEAT_INTERVALO)
             if self.soy_maestro:
+                self._reparar_replicas()
                 self._verificar_sucursales()
             else:
                 self._verificar_maestro()
@@ -359,6 +408,9 @@ class NodoCluster:
             resp = self.enviar_paquete(nid, {"tipo": "HEARTBEAT"}, timeout=2.0)
             if resp and resp.get("tipo") == "HEARTBEAT_ACK":
                 self.fallos_consecutivos[nid] = 0
+                if nid in self.replicas_pendientes or nid in self.nodos_caidos or not resp.get("sincronizado", True):
+                    if not self._sincronizar_replica(nid):
+                        continue
                 if nid in self.nodos_caidos:
                     self.nodos_caidos.remove(nid)
                     self.log_consenso(f"NODO_RECUPERADO Nodo {nid}")
@@ -390,6 +442,8 @@ class NodoCluster:
     # ------------------------------------------------------------------
     def solicitar_operacion(self, operacion, payload):
         """Punto de entrada único para escrituras: coordina localmente si es maestro o reenvía al maestro."""
+        if self.sincronizando:
+            return False, "El nodo se está sincronizando. Intenta de nuevo al terminar.", None
         if self.soy_maestro:
             return self.coordinar_consenso(operacion, payload)
 
@@ -399,7 +453,7 @@ class NodoCluster:
         resp = self.enviar_paquete(
             self.maestro_id,
             {"tipo": "SOLICITUD_OPERACION", "datos": {"operacion": operacion, "payload": payload}},
-            timeout=10.0,
+            timeout=60.0,
         )
         if not resp:
             return False, "Sin respuesta del maestro.", None
@@ -408,6 +462,13 @@ class NodoCluster:
     def coordinar_consenso(self, operacion, payload):
         """Ejecuta el protocolo de consenso por mayoría (3/4): validar -> votar -> commit."""
         with self.consenso_lock:
+            if not self.soy_maestro or self.sincronizando:
+                return False, "No hay un maestro listo para confirmar la operación.", None
+            self._reparar_replicas()
+            if self.commit_sin_quorum:
+                if len(self.directorio) - len(self.replicas_pendientes) < self.quorum:
+                    return False, "Hay una operación pendiente de replicar. Se esperan más nodos antes de aceptar cambios.", None
+                self.commit_sin_quorum = False
             tx_id = f"tx-{uuid.uuid4().hex[:8]}"
             payload_resuelto = dict(payload)
             # El maestro fija una única fecha para que las 4 réplicas guarden registros idénticos.
@@ -428,7 +489,7 @@ class NodoCluster:
             participantes = []
             motivos_rechazo = []
             for nid in self.directorio:
-                if nid == self.mi_id or nid in self.nodos_caidos:
+                if nid == self.mi_id or nid in self.nodos_caidos or nid in self.replicas_pendientes:
                     continue
                 resp = self.enviar_paquete(
                     nid,
@@ -438,7 +499,7 @@ class NodoCluster:
                     },
                     timeout=3.0,
                 )
-                if resp and resp.get("tipo") == "VOTO_OK":
+                if resp and resp.get("tipo") == "VOTO_OK" and resp.get("tx_id") == tx_id and resp.get("origen_id") == nid:
                     votos_ok += 1
                     participantes.append(nid)
                 elif resp and resp.get("tipo") == "VOTO_RECHAZO":
@@ -459,6 +520,8 @@ class NodoCluster:
                 )
 
             # 4. Aplicar COMMIT en el maestro y replicarlo a los nodos que votaron a favor
+            if not self.soy_maestro:
+                return False, "El maestro cambió durante la votación. Vuelve a consultar antes de continuar.", None
             aplicar_fn = self.callbacks.get("aplicar_operacion")
             try:
                 resultado = aplicar_fn(operacion, payload_resuelto) if aplicar_fn else None
@@ -466,8 +529,9 @@ class NodoCluster:
                 self.log_consenso(f"ABORT_ERROR_COMMIT tx={tx_id} op={operacion} error={exc}")
                 return False, f"Error al aplicar operación: {exc}", None
 
+            self.replicas_pendientes.update(set(self.directorio) - {self.mi_id})
             for nid in participantes:
-                self.enviar_paquete(
+                resp = self.enviar_paquete(
                     nid,
                     {
                         "tipo": "COMMIT",
@@ -475,8 +539,21 @@ class NodoCluster:
                     },
                     timeout=3.0,
                 )
+                if resp and resp.get("tipo") == "COMMIT_ACK" and resp.get("tx_id") == tx_id and resp.get("origen_id") == nid:
+                    self.replicas_pendientes.discard(nid)
 
-            self.log_consenso(f"COMMIT_EXITOSO tx={tx_id} op={operacion}")
+            # Una copia completa también repara un COMMIT o un ACK perdido, sin repetir la venta.
+            self._reparar_replicas()
+            confirmados = len(self.directorio) - len(self.replicas_pendientes)
+            if confirmados < self.quorum:
+                self.commit_sin_quorum = True
+                self.log_consenso(f"COMMIT_PENDIENTE tx={tx_id} confirmados={confirmados}/{len(self.directorio)}")
+                return False, (
+                    "Resultado pendiente: la operación se guardó localmente, pero aún no tiene "
+                    "confirmaciones suficientes. Consulta el resultado antes de repetirla."
+                ), resultado
+
+            self.log_consenso(f"COMMIT_EXITOSO tx={tx_id} op={operacion} confirmados={confirmados}/{len(self.directorio)}")
             return True, "Operación confirmada por consenso.", resultado
 
 

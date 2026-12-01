@@ -1,5 +1,9 @@
 # Sistema de Inventario Distribuido (4 Nodos)
 
+Para cada VM, copiar los archivos `.py` de la raíz, `schema.sql` y el mismo
+`directory.json` con las cuatro IP. Ejecutar `python3 cli_app.py`. Al actualizar,
+detener los cuatro programas, reemplazar esos archivos y conservar `inventario.db`.
+
 Sistema distribuido de gestión de inventario, clientes y ventas implementado exclusivamente con la **biblioteca estándar de Python 3** y **SQLite (modo WAL)** sobre un clúster de 4 máquinas virtuales Debian.
 
 ## Arquitectura y topología
@@ -12,29 +16,40 @@ Sistema distribuido de gestión de inventario, clientes y ventas implementado ex
 | 4 | `nodo4` | `192.168.1.174` | 100 | Mayor capacidad — **Maestro inicial** |
 
 - **Comunicación:** Sockets TCP en el puerto `5000` con mensajes JSON por línea (ver `contract_json.md`).
-- **Elección de maestro:** Algoritmo **Bully** alineado con la capacidad de cada sucursal.
+- **Elección de maestro:** **Bully** propone al ID disponible más alto; antes de operar, el candidato debe recuperar y guardar el estado en una mayoría.
 - **Consenso:** Mayoría estricta (**quórum 3 de 4 nodos**) coordinada por el maestro; las evidencias de elecciones, votos y commits se registran en el archivo externo `consenso.log` (fuera de SQLite).
 - **Concurrencia y consistencia:** Bloqueo inmediato en SQLite (`BEGIN IMMEDIATE`), serialización de propuestas en el maestro (`consenso_lock`) y **bloqueo optimista** por `version` en compras y actualizaciones de clientes.
 - **Tolerancia a fallas:** Detección por *heartbeats*, redistribución proporcional de inventario al caer una sucursal, sincronización total (`SOLICITUD_SYNC`) al reconectarse y retorno de las unidades `DISPONIBLE` a su `id_sucursal_origen`.
 
-El maestro informa éxito cuando recibe confirmaciones de guardado de una mayoría,
-no solo votos. Si falta un COMMIT o su respuesta, intenta reparar la réplica con
-una copia completa; si no puede, la deja pendiente y no utiliza sus votos hasta
-actualizarla. Si no alcanza las confirmaciones necesarias, muestra **PENDIENTE**
-y no acepta otra escritura hasta recuperar esa mayoría. La operación puede estar
-guardada: hay que consultar su resultado antes de repetirla.
+Para mantener el código pequeño se replica una **instantánea numerada** del estado
+completo. SQLite conserva una fila interna `replica_control`: promesa de elección,
+elección del último estado aceptado e índice de ese estado. Los datos y el avance
+del índice se guardan en la misma transacción. Una huella SHA-256 identifica el
+contenido y sus contadores de IDs.
 
-La sincronización sigue una sola secuencia bajo el lock del maestro: exportar,
-enviar, importar y recibir confirmación. Durante ella esperan las escrituras; el
-nodo que se incorpora no vota ni envía operaciones hasta quedar sincronizado.
-La copia incluye los contadores internos de SQLite para conservar los próximos
-IDs. La elección finaliza al recibir el anuncio del coordinador; un anuncio
-repetido del mismo maestro no borra votos de operaciones en curso.
+La recuperación tiene dos pasos: obtener promesas de una mayoría y volver a
+aceptar en una mayoría el estado más avanzado que esas respuestas contienen
+(índice y, ante empate, elección aceptada). Prometer una elección impide aceptar
+escrituras de elecciones anteriores. El candidato anuncia su liderazgo después
+de esa recuperación; sin mayoría queda **en preparación** y reintenta. Esto evita
+que N3 reparta datos atrasados cuando conserva prioridad por ID, pero perdió una
+venta. Las promesas y los estados aceptados sobreviven al reinicio.
 
-Los reintentos pendientes se mantienen en memoria. Esta corrección cubre pérdidas
-de mensajes y recuperación durante la ejecución; no incorpora un registro
-distribuido persistente para resolver operaciones pendientes tras un reinicio
-total del clúster.
+Una operación solo informa éxito tras validarse y guardarse en una mayoría. Si
+queda **PENDIENTE**, la recuperación decide su resultado antes de otra escritura;
+se debe consultar antes de repetirla. Un estado aceptado puede estar pendiente:
+el índice por sí solo no significa que la operación esté confirmada.
+
+Al importar, SQLite comprueba la elección, el índice y la huella dentro de la
+transacción. Una copia antigua se rechaza aunque llegue después de un timeout o
+un reinicio. Para el mismo índice y elección tampoco se aceptan dos contenidos
+distintos. La recuperación usa promesas y aceptación persistentes, inspiradas en
+[Paxos Made Simple, de Leslie Lamport](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf),
+con instantáneas completas y un grupo fijo de cuatro nodos.
+
+La sucursal que regresa se reactiva por consenso; si falta quórum, se reintenta
+cuando vuelve la mayoría. Si faltaba espacio para redistribuir inventario, una
+venta aprovecha el lugar que libera para mover unidades pendientes.
 
 ## Mapa de archivos
 
@@ -87,7 +102,15 @@ No es necesario borrar la base de datos. Las compras ahora incluyen la versión
 del cliente mostrado en el resumen; actualizar todos los nodos evita mezclar
 solicitudes antiguas sin ese campo con el código nuevo.
 La sincronización también requiere la misma versión en todas las VMs: usa los
-mensajes `APLICAR_SYNC`, `SYNC_ACK` y `SYNC_COMPLETA`.
+mensajes `PREPARAR_LIDER`, `APLICAR_SYNC`, `SYNC_ACK` y `SYNC_COMPLETA`. No mezclar
+esta versión con procesos anteriores. Los primeros dos nodos pueden quedar
+esperando mayoría; al iniciar el tercero, el candidato termina la recuperación.
+
+Las bases anteriores incorporan `replica_control` automáticamente. Antes de esta
+primera actualización deben tener los mismos datos: el protocolo anterior no
+guardaba historial de consenso. Si encuentra copias iniciales distintas con la
+misma versión, detiene la recuperación y registra el conflicto en `consenso.log`
+para conservarlas; no intenta adivinar qué copia antigua era correcta.
 
 Las entradas incorrectas muestran el motivo y permiten volver a escribirlas.
 Los límites de cada campo se documentan en `contract_json.md`. Las tablas envuelven

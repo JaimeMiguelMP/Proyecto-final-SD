@@ -201,6 +201,10 @@ class AplicacionCLI:
             f" Maestro actual: Nodo {self.nodo.maestro_id} | Quórum: {self.nodo.quorum}/{len(self.nodo.directorio)} | Caídos: {caidos_txt}"
         )
         print("=" * 72)
+        if self.nodo.sincronizando:
+            print(" Estado: sincronizando datos.")
+        elif self.nodo.soy_maestro and not self.nodo.lider_listo:
+            print(" Estado: coordinador en preparación; esperando mayoría.")
 
     def mostrar_sucursales(self):
         """Despliega capacidad, ocupación, espacio libre y estado de las 4 sucursales."""

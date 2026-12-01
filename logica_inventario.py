@@ -47,6 +47,9 @@ class LogicaInventario:
             "aplicar_operacion": self.aplicar_operacion,
             "exportar_bd": self.base.exportar_bd,
             "importar_bd": self.base.importar_bd,
+            "estado_replica": self.base.estado_replica,
+            "prometer_lider": self.base.prometer_lider,
+            "aceptar_estado": self.base.aceptar_estado,
             "obtener_nodos_caidos": self.obtener_nodos_caidos,
             "on_nodo_caido": self.on_nodo_caido,
             "on_nodo_recuperado": self.on_nodo_recuperado,
@@ -85,20 +88,20 @@ class LogicaInventario:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
 
-    def aplicar_operacion(self, operacion, payload):
+    def aplicar_operacion(self, operacion, payload, registro=None):
         """Ejecuta definitivamente la operación con COMMIT en SQLite tras alcanzarse el quórum."""
         if not isinstance(payload, dict):
             raise ValueError("Los datos de la operación deben ser un objeto JSON.")
         if not isinstance(operacion, str):
             raise ValueError("Indica un nombre de operación válido.")
-        if operacion == "PRUEBA_PING":
-            return {"ok": True}
         funcion = OPERACIONES.get(operacion)
         if funcion is None:
             raise ValueError(f"Operación desconocida: {operacion}")
 
         fecha = payload.get("fecha") or obtener_timestamp()
         with self.base.transaccion() as db:
+            if registro is not None:
+                self.base.registrar_operacion(db, registro)
             return funcion(db, payload, fecha)
 
     def obtener_nodos_caidos(self):

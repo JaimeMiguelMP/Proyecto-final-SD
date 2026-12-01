@@ -33,18 +33,22 @@ class EleccionMaestro:
         Thread(target=tarea, daemon=True).start()
         return {"tipo": "OK_ELECCION", "origen_id": nodo.mi_id}
 
-    def recibir_coordinador(self, origen, nuevo_maestro):
+    def recibir_coordinador(self, origen, datos):
         nodo = self.nodo
-        if (origen != nuevo_maestro or nuevo_maestro not in nodo.directorio
-                or nuevo_maestro <= nodo.mi_id):
-            return {"tipo": "ERROR", "detalle": "COORDINADOR requiere un nodo de mayor ID"}
-
+        nuevo_maestro, balota = datos.get("maestro_id"), datos.get("balota")
+        if (origen != nuevo_maestro or origen not in nodo.directorio or not isinstance(balota, list)
+                or len(balota) != 2 or balota[1] != origen):
+            return {"tipo": "ERROR", "detalle": "Anuncio de coordinador inválido"}
+        try:
+            local = nodo.callbacks["prometer_lider"](balota)["_estado"]
+        except ValueError:
+            return {"tipo": "ERROR", "detalle": "Anuncio de una elección anterior"}
         with nodo.estado_lock:
-            cambio = nodo.maestro_id != nuevo_maestro
             nodo.maestro_id = nuevo_maestro
+            nodo.lider_listo = False
             nodo.nodos_caidos.discard(nuevo_maestro)
-            if cambio:
-                nodo.propuestas_validadas.clear()
+            nodo.sincronizando = (local["indice"] < datos["indice"] or
+                                 (local["indice"] == datos["indice"] and local["huella"] != datos["huella"]))
             self.coordinador_recibido.set()
         nodo.log_consenso(f"NUEVO_MAESTRO reconocido: Nodo {nuevo_maestro}")
         nodo.imprimir(f"\n[*] Nuevo nodo maestro elegido: Nodo {nuevo_maestro}")
@@ -68,16 +72,17 @@ class EleccionMaestro:
             nodo.maestro_id = nodo.mi_id
             nodo.sincronizando = False
             nodo.nodos_caidos.update(nodo._consultar_caidos_bd() - {nodo.mi_id})
-        nodo.log_consenso(f"ELEGIDO_MAESTRO Nodo {nodo.mi_id}")
-        nodo.imprimir(f"\n[*] Asumiendo rol de MAESTRO (Nodo {nodo.mi_id})")
-        self._anunciar_coordinador()
+        if not nodo.recuperar_liderazgo():
+            nodo.imprimir(f"\n[*] Candidato N{nodo.mi_id}: esperando mayoría para recuperar el estado.")
 
     def _anunciar_coordinador(self):
         nodo = self.nodo
         for destino in nodo.directorio:
-            if not nodo.soy_maestro or nodo.detener.is_set():
+            if not nodo.soy_maestro or not nodo.lider_listo or nodo.detener.is_set():
                 return
-            if destino < nodo.mi_id:
+            if destino != nodo.mi_id:
+                estado = nodo.callbacks["exportar_bd"]()["_estado"]
                 nodo.enviar_paquete(destino, {
-                    "tipo": "COORDINADOR", "datos": {"maestro_id": nodo.mi_id},
+                    "tipo": "COORDINADOR", "datos": {"maestro_id": nodo.mi_id, "balota": nodo.balota,
+                        "indice": estado["indice"], "huella": estado["huella"]},
                 }, timeout=2.0)

@@ -1,9 +1,8 @@
-"""
-    Capa de acceso a datos SQLite transaccional por nodo.
+"""Capa de acceso a datos SQLite transaccional por nodo.
 
-    Administra conexiones con integridad referencial (foreign_keys=ON), modo WAL para
-    lecturas concurrentes, transacciones ACID con bloqueo inmediato (BEGIN IMMEDIATE)
-    y volcado/restauración completa para sincronizar nodos que se recuperan.
+Administra conexiones con integridad referencial (foreign_keys=ON), modo WAL para
+lecturas concurrentes, transacciones ACID con bloqueo inmediato (BEGIN IMMEDIATE)
+y volcado/restauración consistente para sincronizar nodos que se recuperan.
 """
 
 from contextlib import contextmanager
@@ -77,15 +76,22 @@ class BaseLocal:
                 yield db
 
     def exportar_bd(self):
-        """Serializa las 5 tablas de negocio a diccionarios para responder SOLICITUD_SYNC."""
+        """Serializa las 5 tablas dentro de una sola instantánea consistente (BEGIN DEFERRED)."""
         with self.conexion() as db:
-            return {
-                tabla: [dict(fila) for fila in db.execute(f"SELECT * FROM {tabla}").fetchall()]
-                for tabla in TABLAS_ORDEN
-            }
+            # Una única transacción de lectura en modo WAL garantiza que las 5 tablas
+            # correspondan exactamente al mismo instante lógico sin escrituras intermedias.
+            db.execute("BEGIN DEFERRED")
+            try:
+                return {
+                    tabla: [dict(fila) for fila in db.execute(f"SELECT * FROM {tabla}").fetchall()]
+                    for tabla in TABLAS_ORDEN
+                }
+            finally:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
 
     def importar_bd(self, tablas):
-        """Reemplaza atómicamente el estado local con la instantánea recibida del maestro."""
+        """Reemplaza atómicamente el estado local y valida llaves foráneas antes del COMMIT."""
         if not tablas:
             return
         with self.conexion() as db:
@@ -104,6 +110,9 @@ class BaseLocal:
                     cols_sql = ", ".join(columnas)
                     sql = f"INSERT INTO {tabla} ({cols_sql}) VALUES ({placeholders})"
                     db.executemany(sql, [tuple(fila[c] for c in columnas) for fila in filas])
+                # Verifica integridad referencial completa antes de confirmar la importación.
+                if db.execute("PRAGMA foreign_key_check").fetchall():
+                    raise ValueError("Instantánea inconsistente: violación de llaves foráneas")
                 db.execute("COMMIT")
             except Exception:
                 if db.in_transaction:

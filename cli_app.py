@@ -320,8 +320,8 @@ class AplicacionCLI:
         precio = leer_precio()
         series = leer_series()
 
-        print(f"\nSe registrarán {len(series)} unidad(es) de '{nombre}' (${precio:,.2f}) con reparto equitativo.")
-        if not confirmar("¿Confirmar alta por consenso?"):
+        print(f"\nSe registrarán {len(series)} unidad(es) de '{nombre}' (${precio:,.2f})")
+        if not confirmar("¿Confirmar alta del producto?"):
             raise Cancelado()
 
         ok, detalle, res = self.nodo.solicitar_operacion(
@@ -361,7 +361,7 @@ class AplicacionCLI:
         print("\nCambios a confirmar:")
         for campo in cambios:
             print(f"  {campo}: {actual[campo]} -> {datos[campo]}")
-        if not confirmar("¿Confirmar actualización por consenso?"):
+        if not confirmar("¿Confirmar actualización?"):
             raise Cancelado()
         ok, detalle, res = self.nodo.solicitar_operacion("ACTUALIZAR_ARTICULO", datos)
         if ok:

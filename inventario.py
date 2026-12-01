@@ -52,17 +52,20 @@ def actualizar_articulo(db, datos, fecha):
     nombre = validar_texto(datos.get("nombre"), "Nombre del artículo", 80)
     categoria = validar_texto(datos.get("categoria"), "Categoría", 60)
     precio = validar_precio(datos.get("precio"))
-    actual = db.execute("SELECT * FROM articulo WHERE id_articulo = ?", (articulo,)).fetchone()
+    actual = db.execute(
+        "SELECT * FROM articulo WHERE id_articulo = ? AND activo = 1",
+        (articulo,),
+    ).fetchone()
     if actual is None or actual["version"] != version:
-        raise ValueError("El producto no existe o cambió de versión. Vuelve a consultarlo.")
+        raise ValueError("El producto no existe, fue eliminado o cambió de versión. Vuelve a consultarlo.")
     if (actual["nombre"], actual["categoria"], actual["precio"]) == (nombre, categoria, precio):
         return {"id_articulo": articulo, "version": version}
     actualizado = db.execute("""
         UPDATE articulo SET nombre = ?, categoria = ?, precio = ?, version = version + 1
-        WHERE id_articulo = ? AND version = ?
+        WHERE id_articulo = ? AND version = ? AND activo = 1
     """, (nombre, categoria, precio, articulo, version))
     if actualizado.rowcount != 1:
-        raise ValueError("El producto cambió de versión. Vuelve a consultarlo.")
+        raise ValueError("El producto cambió de versión o fue eliminado. Vuelve a consultarlo.")
     # Una compra que mostraba los datos anteriores debe consultar y confirmar otra vez.
     db.execute("""
         UPDATE unidad SET version = version + 1
@@ -71,16 +74,99 @@ def actualizar_articulo(db, datos, fecha):
     return {"id_articulo": articulo, "version": version + 1}
 
 
+def agregar_unidades(db, datos, fecha):
+    """Agrega nuevas unidades por serie a un producto activo y las reparte proporcionalmente."""
+    articulo = validar_entero(datos.get("id_articulo"), "ID del artículo")
+    version = validar_entero(datos.get("version_esperada"), "Versión del artículo")
+    series = validar_series(datos.get("series"))
+
+    actual = db.execute(
+        "SELECT id_articulo, nombre, version FROM articulo WHERE id_articulo = ? AND activo = 1",
+        (articulo,),
+    ).fetchone()
+    if actual is None or actual["version"] != version:
+        raise ValueError("El producto no existe, fue eliminado o cambió de versión. Vuelve a consultarlo.")
+
+    for serie in series:
+        existente = db.execute("""
+            SELECT a.nombre FROM unidad AS u
+            JOIN articulo AS a ON a.id_articulo = u.id_articulo
+            WHERE u.serie = ?
+        """, (serie,)).fetchone()
+        if existente:
+            raise ValueError(
+                f"La serie '{serie}' ya está en uso en el artículo '{existente[0]}'. "
+                "No se agregaron unidades."
+            )
+
+    espacio = sucursales_con_espacio(db)
+    destinos = [asignar_sucursal(espacio) for _ in series]
+    actualizado = db.execute("""
+        UPDATE articulo SET version = version + 1
+        WHERE id_articulo = ? AND version = ? AND activo = 1
+    """, (articulo, version))
+    if actualizado.rowcount != 1:
+        raise ValueError("El producto cambió de versión o fue eliminado. Vuelve a consultarlo.")
+
+    db.executemany("""
+        INSERT INTO unidad (id_articulo, serie, id_sucursal_origen, id_sucursal_actual)
+        VALUES (?, ?, ?, ?)
+    """, ((articulo, serie, destino, destino) for serie, destino in zip(series, destinos)))
+    return {
+        "id_articulo": articulo,
+        "nombre": actual["nombre"],
+        "version": version + 1,
+        "sucursales": dict(zip(series, destinos)),
+    }
+
+
+def eliminar_articulo(db, datos, fecha):
+    """Realiza borrado lógico del producto y retira solo sus unidades DISPONIBLE."""
+    articulo = validar_entero(datos.get("id_articulo"), "ID del artículo")
+    version = validar_entero(datos.get("version_esperada"), "Versión del artículo")
+
+    actual = db.execute(
+        "SELECT id_articulo, nombre, version FROM articulo WHERE id_articulo = ? AND activo = 1",
+        (articulo,),
+    ).fetchone()
+    if actual is None or actual["version"] != version:
+        raise ValueError("El producto no existe, ya fue eliminado o cambió de versión. Vuelve a consultarlo.")
+
+    actualizado = db.execute("""
+        UPDATE articulo SET activo = 0, version = version + 1
+        WHERE id_articulo = ? AND version = ? AND activo = 1
+    """, (articulo, version))
+    if actualizado.rowcount != 1:
+        raise ValueError("El producto cambió de versión o ya fue eliminado. Vuelve a consultarlo.")
+
+    retiradas = db.execute(
+        "DELETE FROM unidad WHERE id_articulo = ? AND estado = 'DISPONIBLE'",
+        (articulo,),
+    ).rowcount
+    vendidas = db.execute(
+        "SELECT COUNT(*) FROM unidad WHERE id_articulo = ? AND estado = 'VENDIDO'",
+        (articulo,),
+    ).fetchone()[0]
+    return {
+        "id_articulo": articulo,
+        "nombre": actual["nombre"],
+        "unidades_retiradas": retiradas,
+        "ventas_conservadas": vendidas,
+    }
+
+
 def consultar_articulos(db):
-    """Incluye productos agotados para poder editar también sus datos de catálogo."""
-    return [dict(fila) for fila in db.execute("SELECT * FROM articulo ORDER BY id_articulo")]
+    """Catálogo activo editable, incluidos productos agotados."""
+    return [dict(fila) for fila in db.execute(
+        "SELECT * FROM articulo WHERE activo = 1 ORDER BY id_articulo"
+    )]
 
 
 def consultar_inventario(db):
-    """Devuelve todas las unidades con estado DISPONIBLE ordenadas por id_unidad."""
+    """Devuelve todas las unidades con estado DISPONIBLE de productos activos ordenadas por id_unidad."""
     return [dict(fila) for fila in db.execute("""
         SELECT a.id_articulo, a.nombre, a.categoria, a.precio,
                u.id_unidad, u.serie, u.id_sucursal_actual, u.version
         FROM articulo AS a JOIN unidad AS u USING (id_articulo)
-        WHERE u.estado = 'DISPONIBLE' ORDER BY u.id_unidad
+        WHERE u.estado = 'DISPONIBLE' AND a.activo = 1 ORDER BY u.id_unidad
     """)]

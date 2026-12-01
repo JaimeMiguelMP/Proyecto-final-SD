@@ -11,7 +11,7 @@ import threading
 
 from clientes import actualizar_cliente, consultar_clientes, guardar_cliente
 from cluster import obtener_timestamp
-from inventario import actualizar_articulo, agregar_articulo, consultar_articulos, consultar_inventario
+from inventario import actualizar_articulo, agregar_articulo, agregar_unidades,consultar_articulos, consultar_inventario, eliminar_articulo
 from redistribucion import recuperar_sucursal, redistribuir_caida
 from ventas import comprar_unidad
 
@@ -19,12 +19,13 @@ from ventas import comprar_unidad
 OPERACIONES = {
     "AGREGAR_ARTICULO": agregar_articulo,
     "ACTUALIZAR_ARTICULO": actualizar_articulo,
+    "AGREGAR_UNIDADES": agregar_unidades,
+    "ELIMINAR_ARTICULO": eliminar_articulo,
     "CREAR_CLIENTE": guardar_cliente,
     "ACTUALIZAR_CLIENTE": actualizar_cliente,
     "COMPRAR_UNIDAD": comprar_unidad,
     "REDISTRIBUIR_CAIDA": redistribuir_caida,
     "DEVOLVER_ARTICULOS": recuperar_sucursal,
-    "PRUEBA_PING": lambda db, datos, fecha: {"ok": True},
 }
 
 
@@ -190,7 +191,7 @@ class LogicaInventario:
                 FROM unidad AS u
                 JOIN articulo AS a ON a.id_articulo = u.id_articulo
                 JOIN sucursal AS s ON s.id_sucursal = u.id_sucursal_actual
-                WHERE u.estado = 'DISPONIBLE' {filtro}
+                WHERE u.estado = 'DISPONIBLE' AND a.activo = 1 {filtro}
                 ORDER BY u.id_unidad
             """, params).fetchall()
             return [dict(f) for f in filas]
@@ -225,7 +226,7 @@ class LogicaInventario:
             return [dict(f) for f in filas]
 
     def listar_resumen_productos(self, id_sucursal=None):
-        """Agrupa existencias (disponibles, vendidas y total) por producto de forma global o por sucursal."""
+        """Agrupa existencias (disponibles, vendidas y total) por producto activo de forma global o por sucursal."""
         with self.base.conexion() as db:
             if id_sucursal is None:
                 filas = db.execute("""
@@ -239,6 +240,7 @@ class LogicaInventario:
                         COUNT(u.id_unidad) AS total
                     FROM articulo AS a
                     LEFT JOIN unidad AS u ON u.id_articulo = a.id_articulo
+                    WHERE a.activo = 1
                     GROUP BY a.id_articulo
                     ORDER BY a.id_articulo
                 """).fetchall()
@@ -254,7 +256,7 @@ class LogicaInventario:
                         COUNT(u.id_unidad) AS total
                     FROM articulo AS a
                     JOIN unidad AS u ON u.id_articulo = a.id_articulo
-                    WHERE u.id_sucursal_actual = ?
+                    WHERE u.id_sucursal_actual = ? AND a.activo = 1
                     GROUP BY a.id_articulo
                     ORDER BY a.id_articulo
                 """, (id_sucursal,)).fetchall()

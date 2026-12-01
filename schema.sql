@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS articulo (
     nombre      TEXT NOT NULL,
     categoria   TEXT NOT NULL,
     precio      REAL NOT NULL CHECK (precio > 0),
-    version     INTEGER NOT NULL DEFAULT 1
+    version     INTEGER NOT NULL DEFAULT 1,
+    activo      INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)) 
 );
 
 -- 3. Unidades físicas distribuidas en sucursales

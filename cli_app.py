@@ -368,6 +368,73 @@ class AplicacionCLI:
             print(f"\n[OK] Producto {res['id_articulo']} actualizado a versión {res['version']}.")
         else:
             print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
+    def op_agregar_unidades(self):
+        """Agrega nuevas unidades por serie a un producto existente (incluidos agotados)."""
+        print("\n--- AGREGAR STOCK A UN PRODUCTO ---")
+        articulos = self.logica.listar_articulos()
+        for articulo in articulos:
+            articulo["precio_fmt"] = f"${articulo['precio']:,.2f}"
+        actual = paginar_tabla(articulos, [
+            ("id_articulo", "ID", 3), ("nombre", "Producto", 18),
+            ("categoria", "Categoría", 11), ("precio_fmt", "Precio", 10),
+            ("version", "Ver", 3),
+        ], clave_id="id_articulo")
+        if actual is None:
+            return
+
+        series = leer_series()
+        print(f"\nProducto: {actual['nombre']} | Unidades a agregar: {len(series)}")
+        if not confirmar(f"¿Agregar {len(series)} unidad(es) a {actual['nombre']}?"):
+            raise Cancelado()
+
+        ok, detalle, res = self.nodo.solicitar_operacion(
+            "AGREGAR_UNIDADES",
+            {
+                "id_articulo": actual["id_articulo"],
+                "version_esperada": actual["version"],
+                "series": series,
+            },
+        )
+        if ok:
+            print(f"\n[OK] Stock agregado a {res['nombre']} (v{res['version']}).")
+            print(f"  Asignación por sucursal: {res['sucursales']}")
+        else:
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
+
+    def op_eliminar_articulo(self):
+        """Desactiva un producto del catálogo y retira sus unidades disponibles."""
+        print("\n--- ELIMINAR PRODUCTO ---")
+        articulos = self.logica.listar_articulos()
+        for articulo in articulos:
+            articulo["precio_fmt"] = f"${articulo['precio']:,.2f}"
+        actual = paginar_tabla(articulos, [
+            ("id_articulo", "ID", 3), ("nombre", "Producto", 18),
+            ("categoria", "Categoría", 11), ("precio_fmt", "Precio", 10),
+            ("version", "Ver", 3),
+        ], clave_id="id_articulo")
+        if actual is None:
+            return
+
+        print(f"\nProducto seleccionado: {actual['nombre']} (ID {actual['id_articulo']})")
+        print("Se retirarán sus unidades disponibles y se conservará el historial de ventas.")
+        if not confirmar(f"¿Eliminar {actual['nombre']} del catálogo?"):
+            raise Cancelado()
+
+        ok, detalle, res = self.nodo.solicitar_operacion(
+            "ELIMINAR_ARTICULO",
+            {
+                "id_articulo": actual["id_articulo"],
+                "version_esperada": actual["version"],
+            },
+        )
+        if ok:
+            print(
+                f"\n[OK] Producto '{res['nombre']}' eliminado del catálogo "
+                f"(unidades retiradas: {res['unidades_retiradas']}, "
+                f"ventas conservadas: {res['ventas_conservadas']})."
+            )
+        else:
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_crear_cliente(self):
         """Registra un nuevo cliente en las 4 réplicas."""
@@ -437,7 +504,7 @@ class AplicacionCLI:
         )
         if ok:
             print("\n" + "*" * 50)
-            print(" VENTA CONFIRMADA POR CONSENSO")
+            print(" VENTA CONFIRMADA")
             print(f" ID Venta     : {res['id_venta']}")
             print(f" ID Unidad    : {res['id_unidad']}")
             print(f" Código Guía  : {res['codigo_guia']}")
@@ -474,6 +541,8 @@ class AplicacionCLI:
             print(" 9. Probar consenso rápido (PRUEBA_PING)")
             print("10. Ver últimas líneas de consenso.log")
             print("11. Actualizar producto (nombre, categoría y precio)")
+            print("12. Agregar stock (unidades) a un producto")
+            print("13. Eliminar producto del catálogo")
             print(" 0. Salir (detener este nodo)")
 
             try:
@@ -521,6 +590,10 @@ class AplicacionCLI:
                     self.ver_log_consenso()
                 elif opcion == "11":
                     self.op_actualizar_articulo()
+                elif opcion == "12":
+                    self.op_agregar_unidades()
+                elif opcion == "13":
+                    self.op_eliminar_articulo()
                 else:
                     print("  -> Opción no reconocida.")
             except Cancelado:

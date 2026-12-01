@@ -26,6 +26,7 @@ class BaseLocal:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(Path(DEFAULT_SCHEMA).read_text(encoding="utf-8"))
         with self.transaccion() as db:
+            self._migrar_articulos(db)
             self._migrar_ventas(db)
             ids = set(directorio)
             db.executemany(
@@ -55,6 +56,14 @@ class BaseLocal:
                     for nid, info in sorted(directorio.items())
                 ),
             )
+
+    @staticmethod
+    def _migrar_articulos(db):
+        """Agrega la columna activo en articulo para soportar borrado lógico en bases existentes."""
+        columnas = {fila[1] for fila in db.execute("PRAGMA table_info(articulo)")}
+        if "activo" not in columnas:
+            db.execute("ALTER TABLE articulo ADD COLUMN activo INTEGER NOT NULL DEFAULT 1")
+        db.execute("UPDATE articulo SET activo = 1 WHERE activo IS NULL")
 
     @staticmethod
     def _migrar_ventas(db):
@@ -144,6 +153,7 @@ class BaseLocal:
                         (fila["name"], fila["seq"]) for fila in tablas["_secuencias"]
                         if fila["name"] in TABLAS_ORDEN
                     ))
+                self._migrar_articulos(db)
                 self._migrar_ventas(db)
                 # Verifica integridad referencial completa antes de confirmar la importación.
                 if db.execute("PRAGMA foreign_key_check").fetchall():

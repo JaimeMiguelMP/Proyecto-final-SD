@@ -136,6 +136,50 @@ def imprimir_tabla(filas, columnas):
 # ----------------------------------------------------------------------
 # Aplicación de consola
 # ----------------------------------------------------------------------
+def paginar_tabla(filas, columnas, clave_id=None):
+    """Muestra ocho registros por página y permite seleccionar un ID en formularios."""
+    if not filas:
+        imprimir_tabla(filas, columnas)
+        return None
+    tamano = 8
+    paginas = (len(filas) + tamano - 1) // tamano
+    pagina = 0
+    while True:
+        inicio = pagina * tamano
+        imprimir_tabla(filas[inicio:inicio + tamano], columnas)
+        print(f"Página {pagina + 1}/{paginas} | {len(filas)} registro(s)")
+        # Una consulta corta no necesita controles ni una pausa adicional.
+        if paginas == 1 and clave_id is None:
+            return None
+        opciones = []
+        if pagina + 1 < paginas:
+            opciones.append("s: siguiente")
+        if pagina > 0:
+            opciones.append("a: anterior")
+        if clave_id:
+            opciones.append("ID: seleccionar")
+        opciones.append("Enter: cancelar" if clave_id else "Enter: terminar listado")
+        respuesta = input(" | ".join(opciones) + "\nOpción: ").strip().lower()
+        if respuesta in ("", "cancelar", "volver"):
+            return None
+        if respuesta == "s" and pagina + 1 < paginas:
+            pagina += 1
+        elif respuesta == "a" and pagina > 0:
+            pagina -= 1
+        elif clave_id:
+            try:
+                seleccionado = validar_entero(respuesta, "ID")
+            except ValueError:
+                print("  -> Escribe un ID válido o usa los controles mostrados.")
+                continue
+            fila = next((f for f in filas if f[clave_id] == seleccionado), None)
+            if fila is not None:
+                return fila
+            print("  -> Ese ID no pertenece a este listado.")
+        else:
+            print("  -> Usa los controles mostrados para esta página.")
+
+
 class AplicacionCLI:
     """Controla los menús, formularios y vistas de la sucursal en consola."""
 
@@ -161,7 +205,7 @@ class AplicacionCLI:
     def mostrar_sucursales(self):
         """Despliega capacidad, ocupación, espacio libre y estado de las 4 sucursales."""
         filas = self.logica.listar_sucursales()
-        imprimir_tabla(
+        paginar_tabla(
             filas,
             [
                 ("id_sucursal", "ID", 3),
@@ -185,7 +229,7 @@ class AplicacionCLI:
             else "--- CANTIDAD POR PRODUCTO (GLOBAL) ---"
         )
         print(f"\n{titulo}")
-        imprimir_tabla(
+        paginar_tabla(
             filas,
             [
                 ("id_articulo", "ID Art.", 7),
@@ -198,12 +242,18 @@ class AplicacionCLI:
             ],
         )
 
-    def mostrar_inventario(self, solo_sucursal=None):
+    def mostrar_inventario(self, solo_sucursal=None, seleccionar=False):
         """Muestra el detalle de cada unidad disponible, su sucursal original/actual y versión."""
         filas = self.logica.listar_inventario(solo_sucursal)
+        if seleccionar:
+            filas = [f for f in filas if f["estado_sucursal"] == "ACTIVA"]
+            if not filas:
+                print("\n  -> No hay unidades en sucursales activas para vender.")
+                return None
+            print("\n--- SELECCIONAR UNIDAD ---")
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
-        imprimir_tabla(
+        elegida = paginar_tabla(
             filas,
             [
                 ("id_unidad", "ID Unidad", 9),
@@ -216,13 +266,19 @@ class AplicacionCLI:
                 ("estado_sucursal", "Estado Sucursal", 15),
                 ("version", "Versión", 7),
             ],
+            clave_id="id_unidad" if seleccionar else None,
         )
-        return filas
+        return elegida if seleccionar else filas
 
-    def mostrar_clientes(self):
+    def mostrar_clientes(self, seleccionar=False):
         """Despliega la tabla de clientes con su versión de control optimista."""
         filas = self.logica.listar_clientes()
-        imprimir_tabla(
+        if seleccionar:
+            if not filas:
+                print("\n  -> No hay clientes. Registra uno antes de continuar.")
+                return None
+            print("\n--- SELECCIONAR CLIENTE ---")
+        elegido = paginar_tabla(
             filas,
             [
                 ("id_cliente", "ID", 3),
@@ -232,15 +288,16 @@ class AplicacionCLI:
                 ("direccion", "Dirección", 18),
                 ("version", "Ver", 3),
             ],
+            clave_id="id_cliente" if seleccionar else None,
         )
-        return filas
+        return elegido if seleccionar else filas
 
     def mostrar_ventas(self):
         """Despliega las ventas confirmadas junto con su código de guía y fecha."""
         filas = self.logica.listar_ventas()
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
-        imprimir_tabla(
+        paginar_tabla(
             filas,
             [
                 ("id_venta", "Venta", 5),
@@ -295,14 +352,10 @@ class AplicacionCLI:
     def op_actualizar_cliente(self):
         """Edita los datos de un cliente enviando su version_esperada para bloqueo optimista."""
         print("\n--- ACTUALIZAR CLIENTE ---")
-        clientes = self.mostrar_clientes()
-        if not clientes:
+        actual = self.mostrar_clientes(seleccionar=True)
+        if actual is None:
             return
-        cid = leer_entero("\nID del cliente a modificar")
-        actual = next((c for c in clientes if c["id_cliente"] == cid), None)
-        if not actual:
-            print("  -> Cliente no encontrado.")
-            return
+        cid = actual["id_cliente"]
 
         print("Presiona Enter para conservar el valor actual o escribe 'cancelar'.")
         datos = {
@@ -322,26 +375,11 @@ class AplicacionCLI:
     def op_comprar_unidad(self):
         """Flujo guiado de compra con resumen previo, bloqueo optimista y despliegue de guía."""
         print("\n--- COMPRAR UNIDAD ---")
-        unidades = self.mostrar_inventario()
-        disponibles = [u for u in unidades if u["estado_sucursal"] == "ACTIVA"]
-        if not disponibles:
-            print("\n  -> No hay unidades en sucursales activas para vender.")
+        unidad = self.mostrar_inventario(seleccionar=True)
+        if unidad is None:
             return
-
-        uid = leer_entero("\nID de la unidad a comprar")
-        unidad = next((u for u in disponibles if u["id_unidad"] == uid), None)
-        if not unidad:
-            print("  -> Unidad no disponible o en sucursal caída.")
-            return
-
-        clientes = self.mostrar_clientes()
-        if not clientes:
-            print("\n  -> Registra primero un cliente antes de vender.")
-            return
-        cid = leer_entero("\nID del cliente comprador")
-        cliente = next((c for c in clientes if c["id_cliente"] == cid), None)
-        if not cliente:
-            print("  -> Cliente no encontrado.")
+        cliente = self.mostrar_clientes(seleccionar=True)
+        if cliente is None:
             return
 
         print("\n--- RESUMEN DE COMPRA ---")

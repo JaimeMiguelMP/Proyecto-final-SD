@@ -72,6 +72,16 @@ Las entradas incorrectas muestran el motivo y permiten volver a escribirlas.
 Los límites de cada campo se documentan en `contract_json.md`. Las tablas envuelven
 las celdas largas en varias líneas para mantener su ancho sin cortar información.
 
+Los listados de inventario, productos, clientes, sucursales y ventas muestran ocho
+registros por página. `s` avanza y `a` retrocede; cada control aparece solo cuando
+hay una página en esa dirección. Enter termina el listado. Una consulta que cabe
+en una página no pide una pausa adicional.
+
+Al comprar o editar un cliente, se puede navegar y escribir directamente el ID
+del registro que se desea seleccionar. Enter cancela la selección. Los IDs se
+validan contra el listado completo; no es necesario recorrer las páginas si ya
+se conoce el ID. En compras solo se ofrecen unidades de sucursales activas.
+
 ## Escenarios de verificación rápida
 
 1. **Reparto proporcional:** Opción `3` en `nodo1` dando de alta un artículo con 4 series (`MI01,MI02,MI03,MI04`); verificar distribución en opción `2` y `4` desde otro nodo.

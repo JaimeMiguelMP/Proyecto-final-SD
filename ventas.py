@@ -5,7 +5,6 @@
 """
 
 from validaciones import validar_entero
-from redistribucion import redistribuir_pendientes
 
 
 def comprar_unidad(db, datos, fecha):
@@ -47,9 +46,7 @@ def comprar_unidad(db, datos, fecha):
             "La unidad ya no está disponible o cambió de versión. "
             "Vuelve a consultar el inventario y revisar el precio."
         )
-    resultado = registrar_venta(db, fila, unidad, cliente, fecha)
-    redistribuir_pendientes(db)  # Aprovechar el lugar liberado si había unidades en sucursales caídas.
-    return resultado
+    return registrar_venta(db, fila, unidad, cliente, fecha)
 
 
 def registrar_venta(db, fila, unidad, cliente, fecha):

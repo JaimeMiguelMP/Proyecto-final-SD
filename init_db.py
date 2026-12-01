@@ -126,7 +126,10 @@ def cargar_datos_demo(db_path=DEFAULT_DB, config_path=DEFAULT_CONFIG):
         id_unidad_mn = db.execute("SELECT id_unidad FROM unidad WHERE serie = 'MN01'").fetchone()[0]
         comprar_unidad(
             db,
-            {"id_unidad": id_unidad_mn, "id_cliente": c1["id_cliente"], "version_esperada": 1},
+            {
+                "id_unidad": id_unidad_mn, "id_cliente": c1["id_cliente"],
+                "version_esperada": 1, "version_cliente_esperada": c1["version"],
+            },
             fecha,
         )
 

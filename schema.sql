@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS venta (
     id_unidad   INTEGER NOT NULL UNIQUE,
     codigo_guia TEXT NOT NULL UNIQUE,
     fecha_venta TEXT NOT NULL,
+    articulo_nombre TEXT,
+    precio_unitario REAL CHECK (precio_unitario > 0),
     FOREIGN KEY (id_cliente) REFERENCES cliente(id_cliente),
     FOREIGN KEY (id_unidad) REFERENCES unidad(id_unidad)
 );

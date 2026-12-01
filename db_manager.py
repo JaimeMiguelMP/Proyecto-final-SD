@@ -26,6 +26,7 @@ class BaseLocal:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(Path(DEFAULT_SCHEMA).read_text(encoding="utf-8"))
         with self.transaccion() as db:
+            self._migrar_ventas(db)
             ids = set(directorio)
             db.executemany(
                 "DELETE FROM sucursal WHERE id_sucursal = ?",
@@ -55,6 +56,27 @@ class BaseLocal:
                 ),
             )
 
+    @staticmethod
+    def _migrar_ventas(db):
+        """Conserva el producto vendido al actualizar una base o importar una copia anterior."""
+        columnas = {fila[1] for fila in db.execute("PRAGMA table_info(venta)")}
+        for nombre, tipo in (("articulo_nombre", "TEXT"), ("precio_unitario", "REAL")):
+            if nombre not in columnas:
+                db.execute(f"ALTER TABLE venta ADD COLUMN {nombre} {tipo}")
+        # Las ventas anteriores se completan una vez con el catálogo disponible.
+        db.execute("""
+            UPDATE venta SET
+                articulo_nombre = COALESCE(articulo_nombre, (
+                    SELECT a.nombre FROM unidad u JOIN articulo a ON a.id_articulo = u.id_articulo
+                    WHERE u.id_unidad = venta.id_unidad
+                )),
+                precio_unitario = COALESCE(precio_unitario, (
+                    SELECT a.precio FROM unidad u JOIN articulo a ON a.id_articulo = u.id_articulo
+                    WHERE u.id_unidad = venta.id_unidad
+                ))
+            WHERE articulo_nombre IS NULL OR precio_unitario IS NULL
+        """)
+
     @contextmanager
     def conexion(self):
         """Abre una conexión SQLite con durabilidad completa y llaves foráneas activas."""
@@ -82,10 +104,15 @@ class BaseLocal:
             # correspondan exactamente al mismo instante lógico sin escrituras intermedias.
             db.execute("BEGIN DEFERRED")
             try:
-                return {
+                tablas = {
                     tabla: [dict(fila) for fila in db.execute(f"SELECT * FROM {tabla}").fetchall()]
                     for tabla in TABLAS_ORDEN
                 }
+                # También copiar los contadores: pueden superar al último ID visible.
+                tablas["_secuencias"] = [dict(fila) for fila in db.execute(
+                    "SELECT name, seq FROM sqlite_sequence ORDER BY name"
+                )]
+                return tablas
             finally:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
@@ -101,6 +128,7 @@ class BaseLocal:
             try:
                 for tabla in reversed(TABLAS_ORDEN):
                     db.execute(f"DELETE FROM {tabla}")
+                db.execute("DELETE FROM sqlite_sequence WHERE name IN ('articulo', 'cliente', 'unidad', 'venta')")
                 for tabla in TABLAS_ORDEN:
                     filas = tablas.get(tabla, [])
                     if not filas:
@@ -110,6 +138,13 @@ class BaseLocal:
                     cols_sql = ", ".join(columnas)
                     sql = f"INSERT INTO {tabla} ({cols_sql}) VALUES ({placeholders})"
                     db.executemany(sql, [tuple(fila[c] for c in columnas) for fila in filas])
+                if "_secuencias" in tablas:
+                    db.execute("DELETE FROM sqlite_sequence WHERE name IN ('articulo', 'cliente', 'unidad', 'venta')")
+                    db.executemany("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (
+                        (fila["name"], fila["seq"]) for fila in tablas["_secuencias"]
+                        if fila["name"] in TABLAS_ORDEN
+                    ))
+                self._migrar_ventas(db)
                 # Verifica integridad referencial completa antes de confirmar la importación.
                 if db.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("Instantánea inconsistente: violación de llaves foráneas")

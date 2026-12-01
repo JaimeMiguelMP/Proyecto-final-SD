@@ -10,13 +10,17 @@
 
 import json
 import os
-import re
 import sys
+from textwrap import wrap
 
 from cluster import BASE_DIR, CONFIG_FILE, CONSENSO_LOG, NodoCluster
 from db_manager import BaseLocal
 from init_db import DEFAULT_DB
 from logica_inventario import LogicaInventario
+from validaciones import (
+    validar_correo, validar_entero, validar_precio, validar_series,
+    validar_telefono, validar_texto,
+)
 
 
 class Cancelado(Exception):
@@ -26,7 +30,7 @@ class Cancelado(Exception):
 # ----------------------------------------------------------------------
 # Validadores y utilidades de formato en consola
 # ----------------------------------------------------------------------
-def leer_texto(etiqueta, actual=None):
+def leer_texto(etiqueta, actual=None, maximo=80):
     """Solicita un texto no vacío; permite conservar el valor actual con Enter o cancelar."""
     pista = f" [{actual}]" if actual is not None else ""
     while True:
@@ -34,50 +38,51 @@ def leer_texto(etiqueta, actual=None):
         if valor.lower() in ("cancelar", "volver"):
             raise Cancelado()
         if not valor and actual is not None:
-            return str(actual)
-        if valor:
-            return valor
-        print("  -> El campo no puede quedar vacío.")
+            valor = str(actual)
+        try:
+            return validar_texto(valor, etiqueta, maximo)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_correo(actual=None):
     """Solicita y valida sintácticamente un correo electrónico."""
-    patron = re.compile(r"^[^\s@]+@[^\s@.]+\.[^\s@.]+(?:\.[^\s@.]+)*$")
     while True:
-        valor = leer_texto("Correo electrónico", actual).lower()
-        if patron.match(valor):
-            return valor
-        print("  -> Usa un formato válido, ej. ana@correo.com.")
+        valor = leer_texto("Correo electrónico", actual, maximo=120)
+        try:
+            return validar_correo(valor)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
-def leer_precio():
+def leer_telefono(actual=None):
+    """Vuelve a pedir el teléfono hasta que sea válido; permite conservarlo o cancelar."""
+    while True:
+        valor = leer_texto("Teléfono (7 a 15 dígitos, '+' opcional)", actual)
+        try:
+            return validar_telefono(valor)
+        except ValueError as exc:
+            print(f"  -> {exc}")
+
+
+def leer_precio(actual=None):
     """Solicita un importe numérico positivo con hasta dos decimales."""
     while True:
-        raw = leer_texto("Precio unitario (ej. 125.50)").replace(",", ".")
+        raw = leer_texto("Precio unitario (ej. 125.50)", actual, maximo=20)
         try:
-            valor = round(float(raw), 2)
-            if valor > 0:
-                return valor
-        except ValueError:
-            pass
-        print("  -> Ingresa un número positivo.")
+            return validar_precio(raw)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_series():
     """Lee una lista de números de serie únicos separados por coma (define la cantidad de unidades)."""
     while True:
-        raw = leer_texto("Series separadas por coma (ej. S1,S2,S3,S4)")
-        lista = [s.strip() for s in raw.split(",") if s.strip()]
-        if not lista:
-            print("  -> Debes ingresar al menos una serie.")
-            continue
-        if len(lista) != len(set(lista)):
-            print("  -> Hay series repetidas en la lista.")
-            continue
-        if any(" " in s or "-" in s for s in lista):
-            print("  -> Evita espacios y guiones en la serie para mantener limpia la guía.")
-            continue
-        return lista
+        raw = leer_texto("Series separadas por coma (ej. S1,S2,S3,S4)", maximo=12000)
+        try:
+            return validar_series(raw.split(","))
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_entero(etiqueta):
@@ -86,15 +91,21 @@ def leer_entero(etiqueta):
         raw = input(f"{etiqueta} (Enter para cancelar): ").strip()
         if not raw or raw.lower() in ("cancelar", "volver"):
             raise Cancelado()
-        if raw.isdigit() and int(raw) > 0:
-            return int(raw)
-        print("  -> Ingresa un ID numérico válido.")
+        try:
+            return validar_entero(raw, etiqueta)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def confirmar(mensaje):
     """Pide confirmación explícita [s/N] antes de enviar una escritura al consenso."""
-    resp = input(f"{mensaje} [s/N]: ").strip().lower()
-    return resp in ("s", "si", "sí")
+    while True:
+        resp = input(f"{mensaje} [s/N]: ").strip().lower()
+        if resp in ("s", "si", "sí"):
+            return True
+        if resp in ("", "n", "no", "cancelar", "volver"):
+            return False
+        print("  -> Responde 's' para confirmar o 'n' para cancelar.")
 
 
 def imprimir_tabla(filas, columnas):
@@ -102,23 +113,73 @@ def imprimir_tabla(filas, columnas):
     if not filas:
         print("\n  (Sin registros)")
         return
+    # Limitar el ancho de cada celda; envolver los textos largos sin perderlos.
+    textos = [[" ".join(str(f.get(clave, "")).split()) for clave, _, _ in columnas] for f in filas]
     anchos = []
-    for clave, titulo, ancho_min in columnas:
-        max_dato = max((len(str(f.get(clave, ""))) for f in filas), default=0)
-        anchos.append(max(ancho_min, len(titulo), max_dato))
+    for i, (_, titulo, ancho_min) in enumerate(columnas):
+        max_dato = max(len(fila[i]) for fila in textos)
+        anchos.append(min(32, max(ancho_min, len(titulo), max_dato)))
 
     encabezado = " | ".join(titulo.ljust(a) for (_, titulo, _), a in zip(columnas, anchos))
     separador = "-+-".join("-" * a for a in anchos)
     print(f"\n{encabezado}")
     print(separador)
-    for fila in filas:
-        linea = " | ".join(str(fila.get(clave, "")).ljust(a) for (clave, _, _), a in zip(columnas, anchos))
-        print(linea)
+    for fila in textos:
+        celdas = [wrap(texto, width=ancho) or [""] for texto, ancho in zip(fila, anchos)]
+        for linea in range(max(len(celda) for celda in celdas)):
+            print(" | ".join(
+                (celda[linea] if linea < len(celda) else "").ljust(ancho)
+                for celda, ancho in zip(celdas, anchos)
+            ))
 
 
 # ----------------------------------------------------------------------
 # Aplicación de consola
 # ----------------------------------------------------------------------
+def paginar_tabla(filas, columnas, clave_id=None):
+    """Muestra ocho registros por página y permite seleccionar un ID en formularios."""
+    if not filas:
+        imprimir_tabla(filas, columnas)
+        return None
+    tamano = 8
+    paginas = (len(filas) + tamano - 1) // tamano
+    pagina = 0
+    while True:
+        inicio = pagina * tamano
+        imprimir_tabla(filas[inicio:inicio + tamano], columnas)
+        print(f"Página {pagina + 1}/{paginas} | {len(filas)} registro(s)")
+        # Una consulta corta no necesita controles ni una pausa adicional.
+        if paginas == 1 and clave_id is None:
+            return None
+        opciones = []
+        if pagina + 1 < paginas:
+            opciones.append("s: siguiente")
+        if pagina > 0:
+            opciones.append("a: anterior")
+        if clave_id:
+            opciones.append("ID: seleccionar")
+        opciones.append("Enter: cancelar" if clave_id else "Enter: terminar listado")
+        respuesta = input(" | ".join(opciones) + "\nOpción: ").strip().lower()
+        if respuesta in ("", "cancelar", "volver"):
+            return None
+        if respuesta == "s" and pagina + 1 < paginas:
+            pagina += 1
+        elif respuesta == "a" and pagina > 0:
+            pagina -= 1
+        elif clave_id:
+            try:
+                seleccionado = validar_entero(respuesta, "ID")
+            except ValueError:
+                print("  -> Escribe un ID válido o usa los controles mostrados.")
+                continue
+            fila = next((f for f in filas if f[clave_id] == seleccionado), None)
+            if fila is not None:
+                return fila
+            print("  -> Ese ID no pertenece a este listado.")
+        else:
+            print("  -> Usa los controles mostrados para esta página.")
+
+
 class AplicacionCLI:
     """Controla los menús, formularios y vistas de la sucursal en consola."""
 
@@ -144,7 +205,7 @@ class AplicacionCLI:
     def mostrar_sucursales(self):
         """Despliega capacidad, ocupación, espacio libre y estado de las 4 sucursales."""
         filas = self.logica.listar_sucursales()
-        imprimir_tabla(
+        paginar_tabla(
             filas,
             [
                 ("id_sucursal", "ID", 3),
@@ -168,7 +229,7 @@ class AplicacionCLI:
             else "--- CANTIDAD POR PRODUCTO (GLOBAL) ---"
         )
         print(f"\n{titulo}")
-        imprimir_tabla(
+        paginar_tabla(
             filas,
             [
                 ("id_articulo", "ID Art.", 7),
@@ -181,12 +242,18 @@ class AplicacionCLI:
             ],
         )
 
-    def mostrar_inventario(self, solo_sucursal=None):
+    def mostrar_inventario(self, solo_sucursal=None, seleccionar=False):
         """Muestra el detalle de cada unidad disponible, su sucursal original/actual y versión."""
         filas = self.logica.listar_inventario(solo_sucursal)
+        if seleccionar:
+            filas = [f for f in filas if f["estado_sucursal"] == "ACTIVA"]
+            if not filas:
+                print("\n  -> No hay unidades en sucursales activas para vender.")
+                return None
+            print("\n--- SELECCIONAR UNIDAD ---")
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
-        imprimir_tabla(
+        elegida = paginar_tabla(
             filas,
             [
                 ("id_unidad", "ID Unidad", 9),
@@ -199,13 +266,19 @@ class AplicacionCLI:
                 ("estado_sucursal", "Estado Sucursal", 15),
                 ("version", "Versión", 7),
             ],
+            clave_id="id_unidad" if seleccionar else None,
         )
-        return filas
+        return elegida if seleccionar else filas
 
-    def mostrar_clientes(self):
+    def mostrar_clientes(self, seleccionar=False):
         """Despliega la tabla de clientes con su versión de control optimista."""
         filas = self.logica.listar_clientes()
-        imprimir_tabla(
+        if seleccionar:
+            if not filas:
+                print("\n  -> No hay clientes. Registra uno antes de continuar.")
+                return None
+            print("\n--- SELECCIONAR CLIENTE ---")
+        elegido = paginar_tabla(
             filas,
             [
                 ("id_cliente", "ID", 3),
@@ -215,15 +288,16 @@ class AplicacionCLI:
                 ("direccion", "Dirección", 18),
                 ("version", "Ver", 3),
             ],
+            clave_id="id_cliente" if seleccionar else None,
         )
-        return filas
+        return elegido if seleccionar else filas
 
     def mostrar_ventas(self):
         """Despliega las ventas confirmadas junto con su código de guía y fecha."""
         filas = self.logica.listar_ventas()
         for f in filas:
             f["precio_fmt"] = f"${f['precio']:,.2f}"
-        imprimir_tabla(
+        paginar_tabla(
             filas,
             [
                 ("id_venta", "Venta", 5),
@@ -242,7 +316,7 @@ class AplicacionCLI:
         """Captura un producto y su lista de series para darlo de alta por consenso."""
         print("\n--- AGREGAR ARTÍCULO Y UNIDADES (escribe 'cancelar' para volver) ---")
         nombre = leer_texto("Nombre del artículo")
-        categoria = leer_texto("Categoría")
+        categoria = leer_texto("Categoría", maximo=60)
         precio = leer_precio()
         series = leer_series()
 
@@ -258,7 +332,42 @@ class AplicacionCLI:
             print(f"\n[OK] {detalle}")
             print(f"  ID Artículo: {res['id_articulo']} | Asignación por sucursal: {res['sucursales']}")
         else:
-            print(f"\n[ERROR] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
+
+    def op_actualizar_articulo(self):
+        """Selecciona un producto, muestra los cambios y envía su versión al consenso."""
+        print("\n--- ACTUALIZAR PRODUCTO ---")
+        articulos = self.logica.listar_articulos()
+        for articulo in articulos:
+            articulo["precio_fmt"] = f"${articulo['precio']:,.2f}"
+        actual = paginar_tabla(articulos, [
+            ("id_articulo", "ID", 3), ("nombre", "Producto", 18),
+            ("categoria", "Categoría", 11), ("precio_fmt", "Precio", 10),
+            ("version", "Ver", 3),
+        ], clave_id="id_articulo")
+        if actual is None:
+            return
+        print("Presiona Enter para conservar el valor actual o escribe 'cancelar'.")
+        datos = {
+            "id_articulo": actual["id_articulo"], "version_esperada": actual["version"],
+            "nombre": leer_texto("Nombre", actual["nombre"]),
+            "categoria": leer_texto("Categoría", actual["categoria"], maximo=60),
+            "precio": leer_precio(actual["precio"]),
+        }
+        cambios = [campo for campo in ("nombre", "categoria", "precio") if datos[campo] != actual[campo]]
+        if not cambios:
+            print("  -> No se hicieron cambios.")
+            return
+        print("\nCambios a confirmar:")
+        for campo in cambios:
+            print(f"  {campo}: {actual[campo]} -> {datos[campo]}")
+        if not confirmar("¿Confirmar actualización por consenso?"):
+            raise Cancelado()
+        ok, detalle, res = self.nodo.solicitar_operacion("ACTUALIZAR_ARTICULO", datos)
+        if ok:
+            print(f"\n[OK] Producto {res['id_articulo']} actualizado a versión {res['version']}.")
+        else:
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_crear_cliente(self):
         """Registra un nuevo cliente en las 4 réplicas."""
@@ -266,26 +375,22 @@ class AplicacionCLI:
         datos = {
             "nombre": leer_texto("Nombre completo"),
             "correo": leer_correo(),
-            "telefono": leer_texto("Teléfono"),
-            "direccion": leer_texto("Dirección de envío"),
+            "telefono": leer_telefono(),
+            "direccion": leer_texto("Dirección de envío", maximo=200),
         }
         ok, detalle, res = self.nodo.solicitar_operacion("CREAR_CLIENTE", datos)
         if ok:
             print(f"\n[OK] Cliente registrado con ID {res['id_cliente']} (v{res['version']}).")
         else:
-            print(f"\n[ERROR] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_actualizar_cliente(self):
         """Edita los datos de un cliente enviando su version_esperada para bloqueo optimista."""
         print("\n--- ACTUALIZAR CLIENTE ---")
-        clientes = self.mostrar_clientes()
-        if not clientes:
+        actual = self.mostrar_clientes(seleccionar=True)
+        if actual is None:
             return
-        cid = leer_entero("\nID del cliente a modificar")
-        actual = next((c for c in clientes if c["id_cliente"] == cid), None)
-        if not actual:
-            print("  -> Cliente no encontrado.")
-            return
+        cid = actual["id_cliente"]
 
         print("Presiona Enter para conservar el valor actual o escribe 'cancelar'.")
         datos = {
@@ -293,38 +398,23 @@ class AplicacionCLI:
             "version_esperada": actual["version"],
             "nombre": leer_texto("Nombre", actual["nombre"]),
             "correo": leer_correo(actual["correo"]),
-            "telefono": leer_texto("Teléfono", actual["telefono"]),
-            "direccion": leer_texto("Dirección", actual["direccion"]),
+            "telefono": leer_telefono(actual["telefono"]),
+            "direccion": leer_texto("Dirección", actual["direccion"], maximo=200),
         }
         ok, detalle, res = self.nodo.solicitar_operacion("ACTUALIZAR_CLIENTE", datos)
         if ok:
             print(f"\n[OK] Cliente {res['id_cliente']} actualizado a versión {res['version']}.")
         else:
-            print(f"\n[ERROR] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
     def op_comprar_unidad(self):
         """Flujo guiado de compra con resumen previo, bloqueo optimista y despliegue de guía."""
         print("\n--- COMPRAR UNIDAD ---")
-        unidades = self.mostrar_inventario()
-        disponibles = [u for u in unidades if u["estado_sucursal"] == "ACTIVA"]
-        if not disponibles:
-            print("\n  -> No hay unidades en sucursales activas para vender.")
+        unidad = self.mostrar_inventario(seleccionar=True)
+        if unidad is None:
             return
-
-        uid = leer_entero("\nID de la unidad a comprar")
-        unidad = next((u for u in disponibles if u["id_unidad"] == uid), None)
-        if not unidad:
-            print("  -> Unidad no disponible o en sucursal caída.")
-            return
-
-        clientes = self.mostrar_clientes()
-        if not clientes:
-            print("\n  -> Registra primero un cliente antes de vender.")
-            return
-        cid = leer_entero("\nID del cliente comprador")
-        cliente = next((c for c in clientes if c["id_cliente"] == cid), None)
-        if not cliente:
-            print("  -> Cliente no encontrado.")
+        cliente = self.mostrar_clientes(seleccionar=True)
+        if cliente is None:
             return
 
         print("\n--- RESUMEN DE COMPRA ---")
@@ -342,6 +432,7 @@ class AplicacionCLI:
                 "id_unidad": unidad["id_unidad"],
                 "id_cliente": cliente["id_cliente"],
                 "version_esperada": unidad["version"],
+                "version_cliente_esperada": cliente["version"],
             },
         )
         if ok:
@@ -352,7 +443,7 @@ class AplicacionCLI:
             print(f" Código Guía  : {res['codigo_guia']}")
             print("*" * 50)
         else:
-            print(f"\n[RECHAZADA] {detalle}")
+            print(f"\n{'[PENDIENTE]' if res is not None else '[RECHAZADA]'} {detalle}")
 
     def ver_log_consenso(self):
         """Muestra las últimas 15 entradas registradas en consenso.log."""
@@ -382,6 +473,7 @@ class AplicacionCLI:
             print(" 8. Consultar ventas y guías de envío")
             print(" 9. Probar consenso rápido (PRUEBA_PING)")
             print("10. Ver últimas líneas de consenso.log")
+            print("11. Actualizar producto (nombre, categoría y precio)")
             print(" 0. Salir (detener este nodo)")
 
             try:
@@ -427,6 +519,8 @@ class AplicacionCLI:
                     print(f"\nResultado consenso -> {ok}: {msg}")
                 elif opcion == "10":
                     self.ver_log_consenso()
+                elif opcion == "11":
+                    self.op_actualizar_articulo()
                 else:
                     print("  -> Opción no reconocida.")
             except Cancelado:

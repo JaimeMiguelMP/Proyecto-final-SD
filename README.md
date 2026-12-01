@@ -25,6 +25,7 @@ Sistema distribuido de gestión de inventario, clientes y ventas implementado ex
 | | `schema.sql` | Esquema relacional de las 5 tablas (`sucursal`, `articulo`, `unidad`, `cliente`, `venta`). |
 | | `init_db.py` | Creación, reinicio (`--reset`) y carga de datos iniciales de demostración (`--demo`). |
 | | `db_manager.py` | Conexiones SQLite WAL/ACID, `exportar_bd()` e `importar_bd()`. |
+| | `validaciones.py` | Reglas compartidas de texto, correo, teléfono, precio, series, IDs y versiones. |
 | **Reglas de negocio** | `asignacion_inventario.py` | Selección proporcional de sucursal según mayor porcentaje de espacio libre. |
 | | `inventario.py` | Alta de artículos/unidades por lista de series y consulta de disponibles. |
 | | `clientes.py` | Consulta, alta y edición de clientes con control optimista por `version`. |
@@ -60,6 +61,16 @@ python3 init_db.py --reset --demo
 ```bash
 python3 cli_app.py
 ```
+
+Al actualizar, detener los cuatro programas y reemplazar el código en las cuatro
+VMs, incluyendo `validaciones.py`. Después reiniciar con `python3 cli_app.py`.
+No es necesario borrar la base de datos. Las compras ahora incluyen la versión
+del cliente mostrado en el resumen; actualizar todos los nodos evita mezclar
+solicitudes antiguas sin ese campo con el código nuevo.
+
+Las entradas incorrectas muestran el motivo y permiten volver a escribirlas.
+Los límites de cada campo se documentan en `contract_json.md`. Las tablas envuelven
+las celdas largas en varias líneas para mantener su ancho sin cortar información.
 
 ## Escenarios de verificación rápida
 

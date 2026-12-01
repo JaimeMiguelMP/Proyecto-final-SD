@@ -60,6 +60,10 @@ class LogicaInventario:
         Al ejecutar exactamente la misma función de negocio y deshacerla, se validan sin duplicar
         código todas las reglas: bloqueo optimista (version), capacidad, FK y restricciones UNIQUE.
         """
+        if not isinstance(payload, dict):
+            return False, "Los datos de la operación deben ser un objeto JSON."
+        if not isinstance(operacion, str):
+            return False, "Indica un nombre de operación válido."
         if operacion == "PRUEBA_PING":
             return True, "OK"
         funcion = OPERACIONES.get(operacion)
@@ -82,6 +86,10 @@ class LogicaInventario:
 
     def aplicar_operacion(self, operacion, payload):
         """Ejecuta definitivamente la operación con COMMIT en SQLite tras alcanzarse el quórum."""
+        if not isinstance(payload, dict):
+            raise ValueError("Los datos de la operación deben ser un objeto JSON.")
+        if not isinstance(operacion, str):
+            raise ValueError("Indica un nombre de operación válido.")
         if operacion == "PRUEBA_PING":
             return {"ok": True}
         funcion = OPERACIONES.get(operacion)

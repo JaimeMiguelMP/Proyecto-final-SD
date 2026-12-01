@@ -42,7 +42,24 @@ Estructura base de los paquetes enviados:
 - **`AGREGAR_ARTICULO`**: `nombre`, `categoria`, `precio`, `series` (lista de números de serie únicos; se reparten proporcionalmente entre sucursales activas).
 - **`CREAR_CLIENTE`**: `nombre`, `correo`, `telefono`, `direccion`.
 - **`ACTUALIZAR_CLIENTE`**: `id_cliente`, `version_esperada`, `nombre`, `correo`, `telefono`, `direccion` (bloqueo optimista sobre `version`).
-- **`COMPRAR_UNIDAD`**: `id_unidad`, `id_cliente`, `version_esperada` (el maestro fija `fecha` y cada nodo calcula la guía `IDARTICULO-SERIE-SUCURSAL-IDCLIENTE` de forma determinista).
+- **`COMPRAR_UNIDAD`**: `id_unidad`, `id_cliente`, `version_esperada`, `version_cliente_esperada`. Las dos versiones son obligatorias: si cambia la unidad o el cliente del resumen, se rechaza la compra para revisar los datos. El maestro fija `fecha` y cada nodo calcula la guía `IDARTICULO-SERIE-SUCURSAL-IDCLIENTE` de forma determinista.
 - **`REDISTRIBUIR_CAIDA`**: `id_sucursal` (marca la sucursal como `CAIDA` y reasigna sus unidades `DISPONIBLE` a nodos activos respetando `capacidad_max`).
 - **`DEVOLVER_ARTICULOS`**: `id_sucursal` (marca la sucursal como `ACTIVA` y devuelve a su `id_sucursal_origen` las unidades que sigan `DISPONIBLE`).
 - **`PRUEBA_PING`**: Verificación rápida de quórum sin modificar tablas de negocio.
+
+El campo `telefono` se envía como texto de 7 a 15 dígitos, con `+` inicial opcional
+para la lada (ej. `5512345678` o `+525512345678`). Se valida al crear y actualizar.
+
+La consola y las funciones de negocio comparten `validaciones.py`. Las solicitudes
+recibidas de otros nodos también deben cumplir estas reglas:
+
+- Nombre de cliente o artículo: texto obligatorio de hasta 80 caracteres.
+- Categoría: texto obligatorio de hasta 60 caracteres. Dirección: hasta 200.
+- Correo: formato válido, hasta 120 caracteres; se guarda en minúsculas y no se
+  permite usarlo en dos clientes distintos.
+- Precio: mayor que cero, hasta `999999999.99` y como máximo dos decimales.
+  Se rechazan valores infinitos, notación exponencial y decimales de más.
+- Series: lista no vacía; cada serie tiene hasta 40 caracteres, sin espacios ni
+  guiones. No se omiten entradas vacías y no se permiten series repetidas.
+- Los textos no pueden contener saltos de línea ni caracteres de control.
+- IDs y versiones: enteros positivos. El `payload` debe ser un objeto JSON.

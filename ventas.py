@@ -4,6 +4,8 @@
         IDARTICULO-SERIE-SUCURSAL-IDCLIENTE
 """
 
+from validaciones import validar_entero
+
 
 def comprar_unidad(db, datos, fecha):
     """Marca una unidad como VENDIDO y genera su guía de envío en la misma transacción.
@@ -12,15 +14,26 @@ def comprar_unidad(db, datos, fecha):
     version=version_esperada y sucursal ACTIVA. Si dos sucursales intentan comprar la
     misma unidad a la vez, la segunda falla al encontrar rowcount == 0.
     """
-    unidad = int(datos["id_unidad"])
-    cliente = int(datos["id_cliente"])
+    unidad = validar_entero(datos.get("id_unidad"), "ID de la unidad")
+    cliente = validar_entero(datos.get("id_cliente"), "ID del cliente")
+    version = validar_entero(datos.get("version_esperada"), "Versión de la unidad")
+    version_cliente = validar_entero(
+        datos.get("version_cliente_esperada"), "Versión del cliente del resumen",
+    )
+    comprador = db.execute("SELECT version FROM cliente WHERE id_cliente = ?", (cliente,)).fetchone()
+    if comprador is None:
+        raise ValueError("El cliente no existe.")
+    if comprador["version"] != version_cliente:
+        raise ValueError(
+            "Los datos del cliente cambiaron después de consultar el resumen. "
+            "Vuelve a iniciar la compra y revisa la dirección de envío."
+        )
     fila = db.execute("""
         SELECT id_articulo, serie, id_sucursal_actual, version
         FROM unidad WHERE id_unidad = ?
     """, (unidad,)).fetchone()
     if fila is None:
         raise ValueError("La unidad no existe")
-    version = int(datos.get("version_esperada", fila["version"]))
     actualizado = db.execute("""
         UPDATE unidad SET estado = 'VENDIDO', version = version + 1
         WHERE id_unidad = ? AND estado = 'DISPONIBLE' AND version = ?

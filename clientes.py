@@ -2,6 +2,8 @@
     Operaciones de consulta, alta y actualización de clientes con bloqueo optimista.
 """
 
+from validaciones import validar_correo, validar_entero, validar_telefono, validar_texto
+
 
 def consultar_clientes(db):
     """Retorna la lista completa de clientes replicada en el nodo local."""
@@ -14,10 +16,22 @@ def guardar_cliente(db, datos, fecha, actualizar=False):
     En actualizaciones, la cláusula WHERE id_cliente = ? AND version = ? impide
     sobrescribir silenciosamente cambios confirmados por otro nodo.
     """
-    campos = tuple(datos[clave] for clave in ("nombre", "correo", "telefono", "direccion"))
+    campos = (
+        validar_texto(datos.get("nombre"), "Nombre", 80),
+        validar_correo(datos.get("correo")),
+        validar_telefono(datos.get("telefono")),
+        validar_texto(datos.get("direccion"), "Dirección", 200),
+    )
+    cliente = validar_entero(datos.get("id_cliente"), "ID del cliente") if actualizar else 0
+    # Incluye registros anteriores cuyo correo pudo guardarse con mayúsculas.
+    repetido = db.execute(
+        "SELECT 1 FROM cliente WHERE lower(correo) = ? AND id_cliente != ?",
+        (campos[1], cliente),
+    ).fetchone()
+    if repetido:
+        raise ValueError("Este correo ya está registrado en otro cliente.")
     if actualizar:
-        cliente = int(datos["id_cliente"])
-        version = int(datos["version_esperada"])
+        version = validar_entero(datos.get("version_esperada"), "Versión del cliente")
         cursor = db.execute("""
             UPDATE cliente SET nombre = ?, correo = ?, telefono = ?, direccion = ?,
                 actualizado_en = ?, version = version + 1

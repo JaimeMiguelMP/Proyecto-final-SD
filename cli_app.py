@@ -10,13 +10,17 @@
 
 import json
 import os
-import re
 import sys
+from textwrap import wrap
 
 from cluster import BASE_DIR, CONFIG_FILE, CONSENSO_LOG, NodoCluster
 from db_manager import BaseLocal
 from init_db import DEFAULT_DB
 from logica_inventario import LogicaInventario
+from validaciones import (
+    validar_correo, validar_entero, validar_precio, validar_series,
+    validar_telefono, validar_texto,
+)
 
 
 class Cancelado(Exception):
@@ -26,7 +30,7 @@ class Cancelado(Exception):
 # ----------------------------------------------------------------------
 # Validadores y utilidades de formato en consola
 # ----------------------------------------------------------------------
-def leer_texto(etiqueta, actual=None):
+def leer_texto(etiqueta, actual=None, maximo=80):
     """Solicita un texto no vacío; permite conservar el valor actual con Enter o cancelar."""
     pista = f" [{actual}]" if actual is not None else ""
     while True:
@@ -34,50 +38,51 @@ def leer_texto(etiqueta, actual=None):
         if valor.lower() in ("cancelar", "volver"):
             raise Cancelado()
         if not valor and actual is not None:
-            return str(actual)
-        if valor:
-            return valor
-        print("  -> El campo no puede quedar vacío.")
+            valor = str(actual)
+        try:
+            return validar_texto(valor, etiqueta, maximo)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_correo(actual=None):
     """Solicita y valida sintácticamente un correo electrónico."""
-    patron = re.compile(r"^[^\s@]+@[^\s@.]+\.[^\s@.]+(?:\.[^\s@.]+)*$")
     while True:
-        valor = leer_texto("Correo electrónico", actual).lower()
-        if patron.match(valor):
-            return valor
-        print("  -> Usa un formato válido, ej. ana@correo.com.")
+        valor = leer_texto("Correo electrónico", actual, maximo=120)
+        try:
+            return validar_correo(valor)
+        except ValueError as exc:
+            print(f"  -> {exc}")
+
+
+def leer_telefono(actual=None):
+    """Vuelve a pedir el teléfono hasta que sea válido; permite conservarlo o cancelar."""
+    while True:
+        valor = leer_texto("Teléfono (7 a 15 dígitos, '+' opcional)", actual)
+        try:
+            return validar_telefono(valor)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_precio():
     """Solicita un importe numérico positivo con hasta dos decimales."""
     while True:
-        raw = leer_texto("Precio unitario (ej. 125.50)").replace(",", ".")
+        raw = leer_texto("Precio unitario (ej. 125.50)", maximo=20)
         try:
-            valor = round(float(raw), 2)
-            if valor > 0:
-                return valor
-        except ValueError:
-            pass
-        print("  -> Ingresa un número positivo.")
+            return validar_precio(raw)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_series():
     """Lee una lista de números de serie únicos separados por coma (define la cantidad de unidades)."""
     while True:
-        raw = leer_texto("Series separadas por coma (ej. S1,S2,S3,S4)")
-        lista = [s.strip() for s in raw.split(",") if s.strip()]
-        if not lista:
-            print("  -> Debes ingresar al menos una serie.")
-            continue
-        if len(lista) != len(set(lista)):
-            print("  -> Hay series repetidas en la lista.")
-            continue
-        if any(" " in s or "-" in s for s in lista):
-            print("  -> Evita espacios y guiones en la serie para mantener limpia la guía.")
-            continue
-        return lista
+        raw = leer_texto("Series separadas por coma (ej. S1,S2,S3,S4)", maximo=12000)
+        try:
+            return validar_series(raw.split(","))
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def leer_entero(etiqueta):
@@ -86,15 +91,21 @@ def leer_entero(etiqueta):
         raw = input(f"{etiqueta} (Enter para cancelar): ").strip()
         if not raw or raw.lower() in ("cancelar", "volver"):
             raise Cancelado()
-        if raw.isdigit() and int(raw) > 0:
-            return int(raw)
-        print("  -> Ingresa un ID numérico válido.")
+        try:
+            return validar_entero(raw, etiqueta)
+        except ValueError as exc:
+            print(f"  -> {exc}")
 
 
 def confirmar(mensaje):
     """Pide confirmación explícita [s/N] antes de enviar una escritura al consenso."""
-    resp = input(f"{mensaje} [s/N]: ").strip().lower()
-    return resp in ("s", "si", "sí")
+    while True:
+        resp = input(f"{mensaje} [s/N]: ").strip().lower()
+        if resp in ("s", "si", "sí"):
+            return True
+        if resp in ("", "n", "no", "cancelar", "volver"):
+            return False
+        print("  -> Responde 's' para confirmar o 'n' para cancelar.")
 
 
 def imprimir_tabla(filas, columnas):
@@ -102,18 +113,24 @@ def imprimir_tabla(filas, columnas):
     if not filas:
         print("\n  (Sin registros)")
         return
+    # Limitar el ancho de cada celda; envolver los textos largos sin perderlos.
+    textos = [[" ".join(str(f.get(clave, "")).split()) for clave, _, _ in columnas] for f in filas]
     anchos = []
-    for clave, titulo, ancho_min in columnas:
-        max_dato = max((len(str(f.get(clave, ""))) for f in filas), default=0)
-        anchos.append(max(ancho_min, len(titulo), max_dato))
+    for i, (_, titulo, ancho_min) in enumerate(columnas):
+        max_dato = max(len(fila[i]) for fila in textos)
+        anchos.append(min(32, max(ancho_min, len(titulo), max_dato)))
 
     encabezado = " | ".join(titulo.ljust(a) for (_, titulo, _), a in zip(columnas, anchos))
     separador = "-+-".join("-" * a for a in anchos)
     print(f"\n{encabezado}")
     print(separador)
-    for fila in filas:
-        linea = " | ".join(str(fila.get(clave, "")).ljust(a) for (clave, _, _), a in zip(columnas, anchos))
-        print(linea)
+    for fila in textos:
+        celdas = [wrap(texto, width=ancho) or [""] for texto, ancho in zip(fila, anchos)]
+        for linea in range(max(len(celda) for celda in celdas)):
+            print(" | ".join(
+                (celda[linea] if linea < len(celda) else "").ljust(ancho)
+                for celda, ancho in zip(celdas, anchos)
+            ))
 
 
 # ----------------------------------------------------------------------
@@ -242,7 +259,7 @@ class AplicacionCLI:
         """Captura un producto y su lista de series para darlo de alta por consenso."""
         print("\n--- AGREGAR ARTÍCULO Y UNIDADES (escribe 'cancelar' para volver) ---")
         nombre = leer_texto("Nombre del artículo")
-        categoria = leer_texto("Categoría")
+        categoria = leer_texto("Categoría", maximo=60)
         precio = leer_precio()
         series = leer_series()
 
@@ -266,8 +283,8 @@ class AplicacionCLI:
         datos = {
             "nombre": leer_texto("Nombre completo"),
             "correo": leer_correo(),
-            "telefono": leer_texto("Teléfono"),
-            "direccion": leer_texto("Dirección de envío"),
+            "telefono": leer_telefono(),
+            "direccion": leer_texto("Dirección de envío", maximo=200),
         }
         ok, detalle, res = self.nodo.solicitar_operacion("CREAR_CLIENTE", datos)
         if ok:
@@ -293,8 +310,8 @@ class AplicacionCLI:
             "version_esperada": actual["version"],
             "nombre": leer_texto("Nombre", actual["nombre"]),
             "correo": leer_correo(actual["correo"]),
-            "telefono": leer_texto("Teléfono", actual["telefono"]),
-            "direccion": leer_texto("Dirección", actual["direccion"]),
+            "telefono": leer_telefono(actual["telefono"]),
+            "direccion": leer_texto("Dirección", actual["direccion"], maximo=200),
         }
         ok, detalle, res = self.nodo.solicitar_operacion("ACTUALIZAR_CLIENTE", datos)
         if ok:
@@ -342,6 +359,7 @@ class AplicacionCLI:
                 "id_unidad": unidad["id_unidad"],
                 "id_cliente": cliente["id_cliente"],
                 "version_esperada": unidad["version"],
+                "version_cliente_esperada": cliente["version"],
             },
         )
         if ok:

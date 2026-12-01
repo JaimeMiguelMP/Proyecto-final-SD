@@ -26,6 +26,7 @@ class BaseLocal:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(Path(DEFAULT_SCHEMA).read_text(encoding="utf-8"))
         with self.transaccion() as db:
+            self._migrar_ventas(db)
             ids = set(directorio)
             db.executemany(
                 "DELETE FROM sucursal WHERE id_sucursal = ?",
@@ -54,6 +55,27 @@ class BaseLocal:
                     for nid, info in sorted(directorio.items())
                 ),
             )
+
+    @staticmethod
+    def _migrar_ventas(db):
+        """Conserva el producto vendido al actualizar una base o importar una copia anterior."""
+        columnas = {fila[1] for fila in db.execute("PRAGMA table_info(venta)")}
+        for nombre, tipo in (("articulo_nombre", "TEXT"), ("precio_unitario", "REAL")):
+            if nombre not in columnas:
+                db.execute(f"ALTER TABLE venta ADD COLUMN {nombre} {tipo}")
+        # Las ventas anteriores se completan una vez con el catálogo disponible.
+        db.execute("""
+            UPDATE venta SET
+                articulo_nombre = COALESCE(articulo_nombre, (
+                    SELECT a.nombre FROM unidad u JOIN articulo a ON a.id_articulo = u.id_articulo
+                    WHERE u.id_unidad = venta.id_unidad
+                )),
+                precio_unitario = COALESCE(precio_unitario, (
+                    SELECT a.precio FROM unidad u JOIN articulo a ON a.id_articulo = u.id_articulo
+                    WHERE u.id_unidad = venta.id_unidad
+                ))
+            WHERE articulo_nombre IS NULL OR precio_unitario IS NULL
+        """)
 
     @contextmanager
     def conexion(self):
@@ -122,6 +144,7 @@ class BaseLocal:
                         (fila["name"], fila["seq"]) for fila in tablas["_secuencias"]
                         if fila["name"] in TABLAS_ORDEN
                     ))
+                self._migrar_ventas(db)
                 # Verifica integridad referencial completa antes de confirmar la importación.
                 if db.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("Instantánea inconsistente: violación de llaves foráneas")

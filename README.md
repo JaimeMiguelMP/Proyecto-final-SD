@@ -103,6 +103,26 @@ del registro que se desea seleccionar. Enter cancela la selección. Los IDs se
 validan contra el listado completo; no es necesario recorrer las páginas si ya
 se conoce el ID. En compras solo se ofrecen unidades de sucursales activas.
 
+La opción **11. Actualizar producto** permite editar nombre, categoría y precio
+desde cualquier sucursal. Muestra un resumen y pide confirmación; la operación
+`ACTUALIZAR_ARTICULO` pasa por la misma votación y replicación que las ventas.
+También se pueden seleccionar productos agotados. Las series y ubicaciones de
+las unidades no se modifican en este formulario.
+
+Cada edición comprueba la versión del producto. Si otra sucursal lo editó, se
+rechaza el formulario anterior. Cuando cambian sus datos, se incrementa además
+la versión de las unidades disponibles: una compra que había mostrado el precio
+anterior debe consultar el inventario y confirmar de nuevo. Si la compra se
+confirma primero, la edición posterior conserva el nombre y el precio que se
+guardaron en esa venta. Una edición sin cambios no incrementa las versiones.
+
+Al arrancar, las bases anteriores reciben automáticamente los campos de nombre y
+precio del artículo vendido. Las ventas existentes se completan con el catálogo
+disponible en ese momento; los valores anteriores que nunca se guardaron no se
+pueden reconstruir. Las siguientes ventas conservan esos datos aunque se edite el
+catálogo. Para actualizar, reemplazar también `schema.sql` en las cuatro VMs y
+conservar `inventario.db`; no ejecutar `--reset`.
+
 ## Escenarios de verificación rápida
 
 1. **Reparto proporcional:** Opción `3` en `nodo1` dando de alta un artículo con 4 series (`MI01,MI02,MI03,MI04`); verificar distribución en opción `2` y `4` desde otro nodo.

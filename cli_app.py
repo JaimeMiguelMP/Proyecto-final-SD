@@ -65,10 +65,10 @@ def leer_telefono(actual=None):
             print(f"  -> {exc}")
 
 
-def leer_precio():
+def leer_precio(actual=None):
     """Solicita un importe numérico positivo con hasta dos decimales."""
     while True:
-        raw = leer_texto("Precio unitario (ej. 125.50)", maximo=20)
+        raw = leer_texto("Precio unitario (ej. 125.50)", actual, maximo=20)
         try:
             return validar_precio(raw)
         except ValueError as exc:
@@ -334,6 +334,41 @@ class AplicacionCLI:
         else:
             print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
 
+    def op_actualizar_articulo(self):
+        """Selecciona un producto, muestra los cambios y envía su versión al consenso."""
+        print("\n--- ACTUALIZAR PRODUCTO ---")
+        articulos = self.logica.listar_articulos()
+        for articulo in articulos:
+            articulo["precio_fmt"] = f"${articulo['precio']:,.2f}"
+        actual = paginar_tabla(articulos, [
+            ("id_articulo", "ID", 3), ("nombre", "Producto", 18),
+            ("categoria", "Categoría", 11), ("precio_fmt", "Precio", 10),
+            ("version", "Ver", 3),
+        ], clave_id="id_articulo")
+        if actual is None:
+            return
+        print("Presiona Enter para conservar el valor actual o escribe 'cancelar'.")
+        datos = {
+            "id_articulo": actual["id_articulo"], "version_esperada": actual["version"],
+            "nombre": leer_texto("Nombre", actual["nombre"]),
+            "categoria": leer_texto("Categoría", actual["categoria"], maximo=60),
+            "precio": leer_precio(actual["precio"]),
+        }
+        cambios = [campo for campo in ("nombre", "categoria", "precio") if datos[campo] != actual[campo]]
+        if not cambios:
+            print("  -> No se hicieron cambios.")
+            return
+        print("\nCambios a confirmar:")
+        for campo in cambios:
+            print(f"  {campo}: {actual[campo]} -> {datos[campo]}")
+        if not confirmar("¿Confirmar actualización por consenso?"):
+            raise Cancelado()
+        ok, detalle, res = self.nodo.solicitar_operacion("ACTUALIZAR_ARTICULO", datos)
+        if ok:
+            print(f"\n[OK] Producto {res['id_articulo']} actualizado a versión {res['version']}.")
+        else:
+            print(f"\n{'[PENDIENTE]' if res is not None else '[ERROR]'} {detalle}")
+
     def op_crear_cliente(self):
         """Registra un nuevo cliente en las 4 réplicas."""
         print("\n--- REGISTRAR CLIENTE (escribe 'cancelar' para volver) ---")
@@ -438,6 +473,7 @@ class AplicacionCLI:
             print(" 8. Consultar ventas y guías de envío")
             print(" 9. Probar consenso rápido (PRUEBA_PING)")
             print("10. Ver últimas líneas de consenso.log")
+            print("11. Actualizar producto (nombre, categoría y precio)")
             print(" 0. Salir (detener este nodo)")
 
             try:
@@ -483,6 +519,8 @@ class AplicacionCLI:
                     print(f"\nResultado consenso -> {ok}: {msg}")
                 elif opcion == "10":
                     self.ver_log_consenso()
+                elif opcion == "11":
+                    self.op_actualizar_articulo()
                 else:
                     print("  -> Opción no reconocida.")
             except Cancelado:

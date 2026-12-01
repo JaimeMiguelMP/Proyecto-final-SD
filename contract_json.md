@@ -57,6 +57,7 @@ se utiliza.
 ## 4. Operaciones de Negocio (`operacion` y campos de `payload`)
 
 - **`AGREGAR_ARTICULO`**: `nombre`, `categoria`, `precio`, `series` (lista de números de serie únicos; se reparten proporcionalmente entre sucursales activas).
+- **`ACTUALIZAR_ARTICULO`**: `id_articulo`, `version_esperada`, `nombre`, `categoria`, `precio`. Se comprueba la versión del catálogo antes de editar. Si hay cambios, se incrementan su versión y las de las unidades disponibles, invalidando resúmenes de compra anteriores. Las unidades vendidas conservan su versión y el nombre/precio guardados en su venta.
 - **`CREAR_CLIENTE`**: `nombre`, `correo`, `telefono`, `direccion`.
 - **`ACTUALIZAR_CLIENTE`**: `id_cliente`, `version_esperada`, `nombre`, `correo`, `telefono`, `direccion` (bloqueo optimista sobre `version`).
 - **`COMPRAR_UNIDAD`**: `id_unidad`, `id_cliente`, `version_esperada`, `version_cliente_esperada`. Las dos versiones son obligatorias: si cambia la unidad o el cliente del resumen, se rechaza la compra para revisar los datos. El maestro fija `fecha` y cada nodo calcula la guía `IDARTICULO-SERIE-SUCURSAL-IDCLIENTE` de forma determinista.
@@ -80,3 +81,8 @@ recibidas de otros nodos también deben cumplir estas reglas:
   guiones. No se omiten entradas vacías y no se permiten series repetidas.
 - Los textos no pueden contener saltos de línea ni caracteres de control.
 - IDs y versiones: enteros positivos. El `payload` debe ser un objeto JSON.
+
+La tabla `venta` incluye `articulo_nombre` y `precio_unitario`, capturados en la
+misma transacción de la compra. Esos valores no se toman del catálogo actual al
+consultar el historial. La base agrega los campos automáticamente al arrancar si
+faltan; también completa esos datos al importar copias con el formato anterior.

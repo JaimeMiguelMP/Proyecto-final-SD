@@ -29,8 +29,10 @@ def comprar_unidad(db, datos, fecha):
             "Vuelve a iniciar la compra y revisa la dirección de envío."
         )
     fila = db.execute("""
-        SELECT id_articulo, serie, id_sucursal_actual, version
-        FROM unidad WHERE id_unidad = ?
+        SELECT u.id_articulo, u.serie, u.id_sucursal_actual, u.version,
+               a.nombre AS articulo_nombre, a.precio
+        FROM unidad u JOIN articulo a ON a.id_articulo = u.id_articulo
+        WHERE u.id_unidad = ?
     """, (unidad,)).fetchone()
     if fila is None:
         raise ValueError("La unidad no existe")
@@ -40,7 +42,10 @@ def comprar_unidad(db, datos, fecha):
           AND id_sucursal_actual IN (SELECT id_sucursal FROM sucursal WHERE estado = 'ACTIVA')
     """, (unidad, version))
     if actualizado.rowcount != 1:
-        raise ValueError("La unidad ya no está disponible o cambió de versión")
+        raise ValueError(
+            "La unidad ya no está disponible o cambió de versión. "
+            "Vuelve a consultar el inventario y revisar el precio."
+        )
     return registrar_venta(db, fila, unidad, cliente, fecha)
 
 
@@ -48,7 +53,7 @@ def registrar_venta(db, fila, unidad, cliente, fecha):
     """Inserta la venta y construye la guía con formato IDARTICULO-SERIE-SUCURSAL-IDCLIENTE."""
     guia = f'{fila["id_articulo"]}-{fila["serie"]}-{fila["id_sucursal_actual"]}-{cliente}'
     venta = db.execute("""
-        INSERT INTO venta (id_cliente, id_unidad, codigo_guia, fecha_venta)
-        VALUES (?, ?, ?, ?)
-    """, (cliente, unidad, guia, fecha)).lastrowid
+        INSERT INTO venta (id_cliente, id_unidad, codigo_guia, fecha_venta, articulo_nombre, precio_unitario)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (cliente, unidad, guia, fecha, fila["articulo_nombre"], fila["precio"])).lastrowid
     return {"id_venta": venta, "id_unidad": unidad, "codigo_guia": guia}

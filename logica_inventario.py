@@ -11,13 +11,14 @@ import threading
 
 from clientes import actualizar_cliente, consultar_clientes, guardar_cliente
 from cluster import obtener_timestamp
-from inventario import agregar_articulo, consultar_inventario
+from inventario import actualizar_articulo, agregar_articulo, consultar_articulos, consultar_inventario
 from redistribucion import recuperar_sucursal, redistribuir_caida
 from ventas import comprar_unidad
 
 # Mapa de operaciones permitidas dentro del protocolo de consenso distribuido
 OPERACIONES = {
     "AGREGAR_ARTICULO": agregar_articulo,
+    "ACTUALIZAR_ARTICULO": actualizar_articulo,
     "CREAR_CLIENTE": guardar_cliente,
     "ACTUALIZAR_CLIENTE": actualizar_cliente,
     "COMPRAR_UNIDAD": comprar_unidad,
@@ -164,6 +165,11 @@ class LogicaInventario:
             """).fetchall()
             return [dict(f) for f in filas]
 
+    def listar_articulos(self):
+        """Catálogo editable, incluidos productos que ya no tienen unidades disponibles."""
+        with self.base.conexion() as db:
+            return consultar_articulos(db)
+
     def listar_inventario(self, id_sucursal=None):
         """Lista las unidades disponibles con su sucursal original y actual (global o por una sucursal)."""
         filtro = "AND u.id_sucursal_actual = ?" if id_sucursal is not None else ""
@@ -208,8 +214,8 @@ class LogicaInventario:
                     u.id_unidad,
                     u.serie,
                     u.id_sucursal_actual,
-                    a.nombre AS articulo_nombre,
-                    a.precio
+                    v.articulo_nombre,
+                    v.precio_unitario AS precio
                 FROM venta AS v
                 JOIN cliente AS c ON c.id_cliente = v.id_cliente
                 JOIN unidad AS u ON u.id_unidad = v.id_unidad
